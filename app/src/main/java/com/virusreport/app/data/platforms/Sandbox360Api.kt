@@ -1,0 +1,172 @@
+package com.virusreport.app.data.platforms
+
+import com.virusreport.app.data.DetectionRow
+import com.virusreport.app.data.Fmt
+import com.virusreport.app.data.HashTriple
+import com.virusreport.app.data.Http
+import com.virusreport.app.data.HttpResp
+import com.virusreport.app.data.PlatformId
+import com.virusreport.app.data.PlatformResult
+import com.virusreport.app.data.QueryStatus
+import com.virusreport.app.data.RowCategory
+import com.virusreport.app.data.Verdict
+import com.virusreport.app.data.doubleOrNull
+import com.virusreport.app.data.longOrNull
+import com.virusreport.app.data.optArrOrNull
+import com.virusreport.app.data.optObjOrNull
+import com.virusreport.app.data.strOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * 360 沙箱云 (ata.360.net) API v2
+ *
+ * 查询: GET https://ata.360.net/api/v2/task/search?query={hash}
+ * 认证: Header  Authorization: Token {api_key}
+ * 评分: 0 - 4.9 无风险 / 5.0 - 7.4 可疑 / 7.5 - 10 恶意
+ * 增强: 命中任务后调用 /api/v2/task/report/overview/{task_id} 提取检出名（失败可忽略）
+ */
+object Sandbox360Api {
+
+    private const val BASE = "https://ata.360.net/api/v2"
+    private const val EICAR_MD5 = "44d88612fea8a8f36de82e1278abb02f"
+
+    suspend fun query(apiKey: String, hashes: HashTriple): PlatformResult {
+        val hash = hashes.primary() ?: return errorResult("缺少哈希")
+        val resp: HttpResp = Http.get(
+            "$BASE/task/search?query=${Http.urlEncode(hash)}",
+            "Authorization" to "Token $apiKey"
+        )
+        if (resp.code == 401 || resp.code == 403) return errorResult("API Key 无效或认证失败")
+        if (resp.code == 429) return errorResult("请求被限速，请稍后重试")
+        if (resp.code != 200) return errorResult("HTTP ${resp.code}: ${resp.jsonMessage ?: "请求失败"}")
+
+        val obj = resp.jsonObject ?: return errorResult("响应解析失败")
+        if (obj.optInt("code", -1) != 0) {
+            return errorResult(obj.strOrNull("message") ?: "接口返回错误")
+        }
+        val taskList = obj.optObjOrNull("data")?.optArrOrNull("task_list") ?: JSONArray()
+        if (taskList.length() == 0) return notFound()
+        return parse(taskList, apiKey)
+    }
+
+    private suspend fun parse(taskList: JSONArray, apiKey: String): PlatformResult {
+        // 优先选择已完成任务
+        var task: JSONObject = taskList.optJSONObject(0) ?: JSONObject()
+        for (i in 0 until taskList.length()) {
+            val t = taskList.optJSONObject(i) ?: continue
+            val status = t.strOrNull("status")?.lowercase()
+            if (status == "reported" || status == "finished" || status == "success") {
+                task = t
+                break
+            }
+        }
+
+        val score = task.doubleOrNull("score") ?: 0.0
+        val verdict = when {
+            score >= 7.5 -> Verdict.MALICIOUS
+            score >= 5.0 -> Verdict.SUSPICIOUS
+            score > 0 -> Verdict.CLEAN
+            else -> Verdict.UNKNOWN
+        }
+        val rowCategory = when (verdict) {
+            Verdict.MALICIOUS -> RowCategory.MALICIOUS
+            Verdict.SUSPICIOUS -> RowCategory.SUSPICIOUS
+            else -> RowCategory.UNDETECTED
+        }
+
+        val tags = parseTags(task.opt("tag"))
+        val taskId = task.longOrNull("id")?.toString() ?: task.strOrNull("id")
+
+        // best-effort 获取检出名
+        val vname = taskId?.let { fetchVname(it, apiKey) }
+
+        val resultText = buildString {
+            append("沙箱评分 ${fmtScore(score)}/10")
+            if (!vname.isNullOrBlank()) append(" · $vname")
+            if (tags.isNotEmpty()) append(" · ${tags.joinToString("/")}")
+        }
+
+        return PlatformResult(
+            platform = PlatformId.SANDBOX360,
+            status = QueryStatus.SUCCESS,
+            verdict = verdict,
+            threatName = vname ?: tags.firstOrNull(),
+            fileName = task.strOrNull("filename"),
+            fileType = task.strOrNull("file_type"),
+            firstSeenMs = Fmt.parseDate(task.strOrNull("added_on")),
+            sha256 = task.strOrNull("sha256"),
+            sha1 = task.strOrNull("sha1"),
+            md5 = task.strOrNull("md5"),
+            detectedCount = if (verdict == Verdict.MALICIOUS) 1 else 0,
+            suspiciousCount = if (verdict == Verdict.SUSPICIOUS) 1 else 0,
+            totalCount = 1,
+            rows = listOf(DetectionRow("360沙箱云", rowCategory, resultText)),
+            note = "评分 ${fmtScore(score)}/10",
+            reportUrl = taskId?.let { "https://ata.360.net/report/index/$it" }
+        )
+    }
+
+    private fun fmtScore(score: Double): String =
+        if (score % 1.0 == 0.0) score.toInt().toString() else String.format(java.util.Locale.ROOT, "%.1f", score)
+
+    private fun parseTags(tagObj: Any?): List<String> {
+        return when (tagObj) {
+            is JSONObject -> tagObj.keys().asSequence()
+                .mapNotNull { k -> tagObj.optJSONObject(k)?.strOrNull("name") ?: tagObj.optString(k).takeIf { it.isNotBlank() && it != "null" } ?: k }
+                .toList()
+            is JSONArray -> (0 until tagObj.length()).mapNotNull { tagObj.optString(it).takeIf { it.isNotBlank() } }
+            else -> emptyList()
+        }
+    }
+
+    /** 报告概览 best-effort：提取 360 检出名 */
+    private suspend fun fetchVname(taskId: String, apiKey: String): String? {
+        return runCatching {
+            val resp: HttpResp = Http.get(
+                "$BASE/task/report/overview/$taskId",
+                "Authorization" to "Token $apiKey"
+            )
+            if (resp.code != 200) return null
+            val data = resp.jsonObject?.optObjOrNull("data") ?: return null
+            val candidates = listOf("zserver", "aiengine", "qvm", "detection")
+            for (c in candidates) {
+                val node = data.optObjOrNull(c) ?: continue
+                val v = node.strOrNull("vname") ?: node.strOrNull("conclusion")
+                    ?: node.strOrNull("name") ?: continue
+                if (v.isNotBlank() && v != "null") return v
+            }
+            // vname 可能是数组
+            val vnameArr = data.optArrOrNull("vname")
+            if (vnameArr != null && vnameArr.length() > 0) return vnameArr.optString(0)
+            null
+        }.getOrNull()
+    }
+
+    /** Key 校验：EICAR 查询 */
+    suspend fun validate(apiKey: String): Pair<Boolean, String> {
+        val resp = Http.get(
+            "$BASE/task/search?query=${Http.urlEncode(EICAR_MD5)}",
+            "Authorization" to "Token $apiKey"
+        )
+        return when {
+            resp.code == 200 && resp.jsonObject?.optInt("code", -1) == 0 ->
+                true to "360沙箱云 Key 校验通过"
+            resp.code == 401 || resp.code == 403 -> false to "API Key 无效"
+            resp.code == 200 -> false to (resp.jsonObject?.strOrNull("message") ?: "认证失败")
+            else -> false to "HTTP ${resp.code} 校验失败"
+        }
+    }
+
+    private fun notFound() = PlatformResult(
+        platform = PlatformId.SANDBOX360,
+        status = QueryStatus.NOT_FOUND,
+        note = "无检测记录"
+    )
+
+    private fun errorResult(msg: String) = PlatformResult(
+        platform = PlatformId.SANDBOX360,
+        status = QueryStatus.ERROR,
+        detail = msg
+    )
+}
