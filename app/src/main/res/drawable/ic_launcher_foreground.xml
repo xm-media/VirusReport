@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- 盾牌 -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M54,22 L80,32 L80,54 C80,70 69,82 54,88 C39,82 28,70 28,54 L28,32 Z" />
+    <!-- 病毒/瞄准图形 -->
+    <path
+        android:fillColor="#5865F2"
+        android:pathData="M54,40 C47,40 41.4,45.6 41.4,52.6 C41.4,59.6 47,65.2 54,65.2 C61,65.2 66.6,59.6 66.6,52.6 C66.6,45.6 61,40 54,40 Z M54,45.6 C57.9,45.6 61,48.7 61,52.6 C61,56.5 57.9,59.6 54,59.6 C50.1,59.6 47,56.5 47,52.6 C47,48.7 50.1,45.6 54,45.6 Z" />
+    <path
+        android:fillColor="#5865F2"
+        android:pathData="M52.2,34 L55.8,34 L55.8,39 L52.2,39 Z" />
+    <path
+        android:fillColor="#5865F2"
+        android:pathData="M52.2,66.2 L55.8,66.2 L55.8,71.2 L52.2,71.2 Z" />
+    <path
+        android:fillColor="#5865F2"
+        android:pathData="M35.4,50.8 L40.4,50.8 L40.4,54.4 L35.4,54.4 Z" />
+    <path
+        android:fillColor="#5865F2"
+        android:pathData="M67.6,50.8 L72.6,50.8 L72.6,54.4 L67.6,54.4 Z" />
+    <path
+        android:fillColor="#E23B3B"
+        android:pathData="M54,50.8 C55.4,50.8 56.4,51.8 56.4,53.2 C56.4,54.6 55.4,55.6 54,55.6 C52.6,55.6 51.6,54.6 51.6,53.2 C51.6,51.8 52.6,50.8 54,50.8 Z" />
+</vector>
