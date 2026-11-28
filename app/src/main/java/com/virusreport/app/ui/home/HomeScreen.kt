@@ -1,6 +1,11 @@
 package com.virusreport.app.ui.home
 
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -92,10 +97,12 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
     val state by vm.uiState.collectAsState()
     val platformResults by vm.platformResults.collectAsState()
     val uploadState by vm.uploadState.collectAsState()
+    val configuredKeys by vm.configuredKeyIds.collectAsState()
     val context = LocalContext.current
 
+    // 选择文件：带 persistable 权限，令「上传样本」阶段可再次读取该文件
     val filePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
+        OpenDocumentPersistable()
     ) { uri -> uri?.let { vm.submitFile(it) } }
 
     var hashInput by remember { mutableStateOf("") }
@@ -231,11 +238,13 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
                     }
                     // 查不到报告（文件查询）时：主动上传样本分析
                     item {
-                        val notFoundCount = s.report.platformResults.values
-                            .count { it.status == QueryStatus.NOT_FOUND }
-                        if (s.report.input.localFileUri != null && notFoundCount > 0) {
+                        val noDataCount = s.report.platformResults.values.count {
+                            it.status == QueryStatus.NOT_FOUND || it.status == QueryStatus.ERROR
+                        }
+                        if (s.report.input.localFileUri != null && noDataCount > 0) {
                             UploadAnalysisCard(
                                 report = s.report,
+                                configuredKeys = configuredKeys,
                                 uploadState = uploadState,
                                 onUpload = { vm.submitUpload(it) },
                                 onRerun = { vm.rerunQuery() },
@@ -619,24 +628,25 @@ private fun DetectionTableCard(report: AggregatedReport) {
 @Composable
 private fun UploadAnalysisCard(
     report: AggregatedReport,
+    configuredKeys: Set<PlatformId>,
     uploadState: HomeViewModel.UploadState,
     onUpload: (Set<PlatformId>) -> Unit,
     onRerun: () -> Unit,
     busy: Boolean
 ) {
-    val notFoundCount = report.platformResults.values.count { it.status == QueryStatus.NOT_FOUND }
+    val noDataCount = report.platformResults.values.count {
+        it.status == QueryStatus.NOT_FOUND || it.status == QueryStatus.ERROR
+    }
 
-    // 已配置 Key 的平台（状态非 NOT_CONFIGURED 即有 Key；免Key通道 VT 视作可用）
-    val configuredPids = PlatformId.entries.filter {
-        report.platformResults[it]?.status != QueryStatus.NOT_CONFIGURED
-    }
-    // 未检出且可上传的候选（默认全选）
-    val candidates = PlatformId.entries.filter {
-        report.platformResults[it]?.status == QueryStatus.NOT_FOUND && it in configuredPids
-    }
-    val selected = remember(report) {
+    // 候选 = 已配置 API Key 的平台（有 Key 才能上传；免Key通道的 VT 无 Key，不在候选内）
+    val candidates = PlatformId.entries.filter { it in configuredKeys }
+    // 默认勾选：本次未收录或查询失败的平台；已返回数据的平台默认不选（可手动勾选追加分析）
+    val selected = remember(report, configuredKeys) {
         mutableStateMapOf<PlatformId, Boolean>().apply {
-            candidates.forEach { this[it] = true }
+            candidates.forEach { pid ->
+                val st = report.platformResults[pid]?.status
+                this[pid] = st == QueryStatus.NOT_FOUND || st == QueryStatus.ERROR
+            }
         }
     }
     val tooLarge = (report.input.localFileSize ?: 0L) > 32L * 1024 * 1024
@@ -675,7 +685,7 @@ private fun UploadAnalysisCard(
                 color = TextPrimary
             )
             Spacer(Modifier.width(8.dp))
-            PillLabel(text = "$notFoundCount 个平台未收录", fg = ThreatAmber, bg = ThreatAmberBg)
+            PillLabel(text = "$noDataCount 个平台无数据", fg = ThreatAmber, bg = ThreatAmberBg)
         }
         Spacer(Modifier.height(6.dp))
         Text(
@@ -691,9 +701,10 @@ private fun UploadAnalysisCard(
                 if (candidates.isEmpty()) {
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "没有可上传的平台：未检出的平台均未配置 API Key，请先到设置页配置。",
+                        "暂无可上传的平台：$noDataCount 个平台无数据，但尚未配置任何 API Key（免Key通道不支持上传），请先到设置页配置。",
                         fontSize = 11.sp,
-                        color = TextSecondary
+                        color = TextSecondary,
+                        lineHeight = 16.sp
                     )
                 } else if (tooLarge) {
                     Spacer(Modifier.height(10.dp))
@@ -885,4 +896,24 @@ private fun UploadAnalysisCard(
             }
         }
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* 文件选择 Contract：ACTION_OPEN_DOCUMENT + persistable 权限            */
+/* 默认 OpenDocument 不带 persistable flag，takePersistableUriPermission */
+/* 会失败；自定义后选过的文件在「上传样本」阶段仍可读取                   */
+/* ------------------------------------------------------------------ */
+
+private class OpenDocumentPersistable : ActivityResultContract<Array<String>, Uri?>() {
+    override fun createIntent(context: Context, input: Array<String>): Intent =
+        Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            if (input.isNotEmpty()) putExtra(Intent.EXTRA_MIME_TYPES, input)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
+        if (resultCode == Activity.RESULT_OK) intent?.data else null
 }
