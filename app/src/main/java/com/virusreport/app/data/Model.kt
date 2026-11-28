@@ -30,7 +30,7 @@ object Platforms {
     /** 仓库链接（设置页展示） */
     const val REPO_URL = "https://github.com/xm-media/VirusReport"
     /** 当前版本标记 */
-    const val APP_VERSION = "1.2.0-beta"
+    const val APP_VERSION = "1.3.0-beta"
 
     val all: List<PlatformMeta> = listOf(
         PlatformMeta(PlatformId.VIRUSTOTAL, "VirusTotal", "https://www.virustotal.com/gui/my-apikey", "V", 0xFF3B7DD8),

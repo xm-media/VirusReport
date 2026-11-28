@@ -43,45 +43,63 @@ object ThreatBookApi {
         val code = obj.optInt("response_code", -1)
         if (code != 0) {
             val msg = obj.strOrNull("verbose_msg") ?: "接口返回错误"
-            return errorResult(msg)
+            // 「样本不存在/未查询到」类错误归入未收录，其余归查询失败
+            return if (msg.contains("不存在") || msg.contains("未查询") || msg.contains("未入库") ||
+                msg.contains("not found", ignoreCase = true)
+            ) notFound() else errorResult(msg)
         }
         return parse(obj)
     }
 
     private fun parse(root: JSONObject): PlatformResult {
-        val summary = root.optObjOrNull("summary") ?: JSONObject()
-        val multi = root.optObjOrNull("multiengines")
+        // v3 实际结构：data.summary / data.multiengines（此前直接从根节点取，导致解析恒为空）
+        val data = root.optObjOrNull("data") ?: JSONObject()
+        val summary = data.optObjOrNull("summary") ?: JSONObject()
+        val multi = data.optObjOrNull("multiengines")
 
-        val verdict = when (summary.strOrNull("threat_level")?.lowercase()) {
+        // data 内无任何有效负载 → 视为未收录
+        if (summary.length() == 0 && (multi == null || multi.length() == 0)) return notFound()
+
+        // threat_level：summary 优先，multiengines 接口亦携带
+        val threatLevel = (summary.strOrNull("threat_level") ?: multi?.strOrNull("threat_level"))?.lowercase()
+        val verdict = when (threatLevel) {
             "malicious", "black" -> Verdict.MALICIOUS
             "suspicious", "gray" -> Verdict.SUSPICIOUS
             "clean", "white" -> Verdict.CLEAN
             else -> Verdict.UNKNOWN
         }
 
-        // 多引擎明细
+        // 多引擎明细：result / scans 两种 map；value 可能为字符串("safe"/检出名)或对象
         val rows = mutableListOf<DetectionRow>()
-        val engines = multi?.optObjOrNull("result")
-        val engineCount = engines?.length() ?: 0
+        val engines = multi?.optObjOrNull("result") ?: multi?.optObjOrNull("scans")
         if (engines != null) {
             val keys = engines.keys()
             while (keys.hasNext()) {
                 val engineKey = keys.next()
-                val e = engines.optJSONObject(engineKey) ?: continue
-                val isRisk = e.strOrNull("type")?.lowercase() == "risk"
-                val resultText = e.strOrNull("result")?.takeIf { it.isNotBlank() }
-                    ?: if (isRisk) "risk" else "safe"
-                rows.add(
-                    DetectionRow(
-                        engine = engineKey,
-                        category = if (isRisk) RowCategory.MALICIOUS else RowCategory.UNDETECTED,
-                        result = resultText
-                    )
-                )
+                val v = engines.opt(engineKey)
+                val (category, text) = when (v) {
+                    is JSONObject -> {
+                        val t = v.strOrNull("result") ?: v.strOrNull("type") ?: "safe"
+                        val risk = (t.isNotBlank() && t != "safe") || v.strOrNull("type")?.lowercase() == "risk"
+                        (if (risk) RowCategory.MALICIOUS else RowCategory.UNDETECTED) to t
+                    }
+                    else -> {
+                        val t = v?.toString() ?: "safe"
+                        val risk = t.isNotBlank() && t != "safe"
+                        (if (risk) RowCategory.MALICIOUS else RowCategory.UNDETECTED) to t
+                    }
+                }
+                rows.add(DetectionRow(engineKey, category, text))
             }
         }
-        val safeCount = multi?.intOrNull("safe") ?: rows.count { it.category == RowCategory.UNDETECTED }
-        val riskCount = multi?.intOrNull("risk") ?: rows.count { it.category == RowCategory.MALICIOUS }
+
+        // 检出统计：multiengines 专用字段 > summary.multi_engines("7/25") > 数行兜底
+        val riskCount = multi?.intOrNull("positives")
+            ?: summary.strOrNull("multi_engines")?.substringBefore("/")?.trim()?.toIntOrNull()
+            ?: rows.count { it.category == RowCategory.MALICIOUS }
+        val totalEngines = multi?.intOrNull("total")
+            ?: summary.strOrNull("multi_engines")?.substringAfter("/")?.trim()?.toIntOrNull()
+            ?: rows.size
 
         val malwareType = summary.strOrNull("malware_type")
         val malwareFamily = summary.strOrNull("malware_family")
@@ -91,6 +109,7 @@ object ThreatBookApi {
         ).joinToString(" · ").ifBlank { null }
 
         val sha256 = summary.strOrNull("sample_sha256") ?: summary.strOrNull("sha256")
+        val threatScore = summary.intOrNull("threat_score")
         return PlatformResult(
             platform = PlatformId.THREATBOOK,
             status = QueryStatus.SUCCESS,
@@ -105,9 +124,16 @@ object ThreatBookApi {
             md5 = summary.strOrNull("md5"),
             detectedCount = riskCount,
             suspiciousCount = 0,
-            totalCount = if (rows.isNotEmpty()) rows.size else null,
+            totalCount = if (totalEngines > 0) totalEngines else null,
             rows = rows,
-            note = if (rows.isNotEmpty()) "$riskCount / ${rows.size} 引擎检出" else summary.strOrNull("threat_level"),
+            note = buildString {
+                threatLevel?.let { append(it) }
+                if (totalEngines > 0) {
+                    if (isNotEmpty()) append(" · ")
+                    append("$riskCount / $totalEngines 引擎检出")
+                }
+                threatScore?.let { append(" · 评分 $it") }
+            }.ifBlank { null },
             reportUrl = sha256?.let { "https://x.threatbook.cn/v5/file_detail?sha256=$it" }
         )
     }
@@ -163,6 +189,12 @@ object ThreatBookApi {
         platform = PlatformId.THREATBOOK,
         status = QueryStatus.ERROR,
         detail = msg
+    )
+
+    private fun notFound() = PlatformResult(
+        platform = PlatformId.THREATBOOK,
+        status = QueryStatus.NOT_FOUND,
+        note = "微步未收录该样本"
     )
 
     private fun failed(msg: String) = UploadResult(

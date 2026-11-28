@@ -53,6 +53,10 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
     private val _uploadState = MutableStateFlow<UploadState>(UploadState.Idle)
     val uploadState: StateFlow<UploadState> = _uploadState.asStateFlow()
 
+    /** 已配置 API Key 的平台集合（上传卡片候选过滤：有 Key 才能上传样本） */
+    private val _configuredKeyIds = MutableStateFlow<Set<PlatformId>>(emptySet())
+    val configuredKeyIds: StateFlow<Set<PlatformId>> = _configuredKeyIds.asStateFlow()
+
     /** 各平台结果，查询过程中实时回填（用于逐平台展示进度） */
     private val _platformResults = MutableStateFlow<Map<PlatformId, PlatformResult>>(emptyMap())
     val platformResults: StateFlow<Map<PlatformId, PlatformResult>> = _platformResults.asStateFlow()
@@ -180,6 +184,13 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun startQuery(input: QueryInput) {
         viewModelScope.launch {
+            // 刷新「已配置 Key 的平台」集合：上传卡片依据它筛可上传平台
+            // （免 Key 通道的 VT 没有 Key，不能出现在上传候选里）
+            _configuredKeyIds.value = withContext(Dispatchers.IO) {
+                PlatformId.entries.filterTo(mutableSetOf()) { pid ->
+                    runCatching { keyStore.get(pid) != null }.getOrDefault(false)
+                }
+            }
             _uiState.value = UiState.Querying(input)
             _platformResults.value = emptyMap()
             _uploadState.value = UploadState.Idle
