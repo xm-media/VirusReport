@@ -12,8 +12,8 @@ android {
         applicationId = "com.virusreport.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 2
-        versionName = "1.1.0-beta"
+        versionCode = 3
+        versionName = "1.2.0-beta"
     }
 
     buildTypes {
