@@ -9,6 +9,8 @@ import com.virusreport.app.data.PlatformId
 import com.virusreport.app.data.PlatformResult
 import com.virusreport.app.data.QueryStatus
 import com.virusreport.app.data.RowCategory
+import com.virusreport.app.data.UploadResult
+import com.virusreport.app.data.UploadStatus
 import com.virusreport.app.data.Verdict
 import com.virusreport.app.data.intOrNull
 import com.virusreport.app.data.longOrNull
@@ -162,6 +164,30 @@ object VirusTotalApi {
         }
     }
 
+    /** 主动上传样本：POST /api/v3/files（multipart "file"） */
+    suspend fun upload(
+        apiKey: String,
+        fileName: String,
+        fileBytes: ByteArray,
+        hashes: HashTriple
+    ): UploadResult {
+        val resp = Http.postMultipart(
+            "$BASE/files", "file", fileName, fileBytes,
+            headers = arrayOf("x-apikey" to apiKey)
+        )
+        return when {
+            resp.code == 200 -> UploadResult(
+                PlatformId.VIRUSTOTAL, UploadStatus.SUBMITTED,
+                "已提交分析（VT 分析数分钟内可查）",
+                reportUrl = hashes.sha256?.let { "https://www.virustotal.com/gui/file/$it" }
+            )
+            resp.code == 401 || resp.code == 403 -> failed("API Key 无效或权限不足")
+            resp.code == 429 -> failed("触发限速（免费版 4 次/分、20 次/天）")
+            resp.code == 413 -> failed("文件超出大小限制（免费版 32MB）")
+            else -> failed(resp.jsonMessage ?: "HTTP ${resp.code} 上传失败")
+        }
+    }
+
     private fun notFound() = PlatformResult(
         platform = PlatformId.VIRUSTOTAL,
         status = QueryStatus.NOT_FOUND,
@@ -172,5 +198,9 @@ object VirusTotalApi {
         platform = PlatformId.VIRUSTOTAL,
         status = QueryStatus.ERROR,
         detail = msg
+    )
+
+    private fun failed(msg: String) = UploadResult(
+        PlatformId.VIRUSTOTAL, UploadStatus.FAILED, msg
     )
 }

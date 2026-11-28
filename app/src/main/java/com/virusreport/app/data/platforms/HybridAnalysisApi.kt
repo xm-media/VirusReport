@@ -9,6 +9,8 @@ import com.virusreport.app.data.PlatformId
 import com.virusreport.app.data.PlatformResult
 import com.virusreport.app.data.QueryStatus
 import com.virusreport.app.data.RowCategory
+import com.virusreport.app.data.UploadResult
+import com.virusreport.app.data.UploadStatus
 import com.virusreport.app.data.Verdict
 import com.virusreport.app.data.doubleOrNull
 import com.virusreport.app.data.intOrNull
@@ -110,6 +112,30 @@ object HybridAnalysisApi {
         }
     }
 
+    /** 主动上传样本：POST /api/v2/submit/file（multipart "file"） */
+    suspend fun upload(
+        apiKey: String,
+        fileName: String,
+        fileBytes: ByteArray,
+        hashes: HashTriple
+    ): UploadResult {
+        val resp = Http.postMultipart(
+            "$BASE/submit/file", "file", fileName, fileBytes,
+            headers = arrayOf("api-key" to apiKey, "User-Agent" to UA)
+        )
+        return when {
+            resp.code == 200 -> UploadResult(
+                PlatformId.HYBRIDANALYSIS, UploadStatus.SUBMITTED,
+                "已提交沙箱分析（约 2-5 分钟出报告）",
+                reportUrl = hashes.sha256?.let { "https://www.hybrid-analysis.com/search?query=$it" }
+            )
+            resp.code == 401 || resp.code == 403 -> failed("API Key 无效或权限不足")
+            resp.code == 429 -> failed("触发限速，请稍后重试")
+            resp.code == 413 -> failed("文件超出大小限制（100MB）")
+            else -> failed(resp.jsonMessage ?: "HTTP ${resp.code} 上传失败")
+        }
+    }
+
     private fun notFound() = PlatformResult(
         platform = PlatformId.HYBRIDANALYSIS,
         status = QueryStatus.NOT_FOUND,
@@ -120,5 +146,9 @@ object HybridAnalysisApi {
         platform = PlatformId.HYBRIDANALYSIS,
         status = QueryStatus.ERROR,
         detail = msg
+    )
+
+    private fun failed(msg: String) = UploadResult(
+        PlatformId.HYBRIDANALYSIS, UploadStatus.FAILED, msg
     )
 }

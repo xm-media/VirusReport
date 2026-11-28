@@ -9,6 +9,8 @@ import com.virusreport.app.data.PlatformId
 import com.virusreport.app.data.PlatformResult
 import com.virusreport.app.data.QueryStatus
 import com.virusreport.app.data.RowCategory
+import com.virusreport.app.data.UploadResult
+import com.virusreport.app.data.UploadStatus
 import com.virusreport.app.data.Verdict
 import com.virusreport.app.data.intOrNull
 import com.virusreport.app.data.longOrNull
@@ -144,6 +146,34 @@ object JoeSandboxApi {
         }
     }
 
+    /** 主动上传样本：POST /v2/submission/new（multipart "sample"，accept-tac=1） */
+    suspend fun upload(
+        apiKey: String,
+        fileName: String,
+        fileBytes: ByteArray,
+        hashes: HashTriple
+    ): UploadResult {
+        val resp = Http.postMultipart(
+            "$BASE/submission/new", "sample", fileName, fileBytes,
+            fields = mapOf("apikey" to apiKey, "accept-tac" to "1")
+        )
+        if (resp.code == 200) {
+            val obj = resp.jsonObject
+            val errors: JSONArray = obj?.optArrOrNull("errors") ?: JSONArray()
+            if (errors.length() > 0) {
+                val first = errors.optJSONObject(0)
+                return failed(first?.strOrNull("message") ?: "上传被拒绝")
+            }
+            val submissionId = obj?.optObjOrNull("data")?.strOrNull("submission_id")
+            return UploadResult(
+                PlatformId.JOESANDBOX, UploadStatus.SUBMITTED,
+                "已提交分析（Joe Sandbox 通常 5-10 分钟出报告）",
+                reportUrl = submissionId?.let { "https://jbxcloud.joesecurity.org/submission/$it" }
+            )
+        }
+        return failed(resp.jsonMessage ?: "HTTP ${resp.code} 上传失败")
+    }
+
     private fun notFound() = PlatformResult(
         platform = PlatformId.JOESANDBOX,
         status = QueryStatus.NOT_FOUND,
@@ -154,5 +184,9 @@ object JoeSandboxApi {
         platform = PlatformId.JOESANDBOX,
         status = QueryStatus.ERROR,
         detail = msg
+    )
+
+    private fun failed(msg: String) = UploadResult(
+        PlatformId.JOESANDBOX, UploadStatus.FAILED, msg
     )
 }
