@@ -18,6 +18,10 @@ import kotlinx.coroutines.withTimeout
 object QueryEngine {
 
     private const val PLATFORM_TIMEOUT_MS = 75_000L
+    private const val UPLOAD_TIMEOUT_MS = 180_000L
+
+    /** 可上传的最大文件体积（VirusTotal 免费版 32MB 限制，统一按此上限） */
+    const val MAX_UPLOAD_BYTES: Int = 32 * 1024 * 1024
 
     /**
      * 查询单个平台（含超时与异常兜底），供 ViewModel 逐平台刷新。
@@ -77,6 +81,39 @@ object QueryEngine {
                 PlatformId.SANDBOX360 -> Sandbox360Api.validate(key)
             }
         }
+
+    /**
+     * 上传样本至指定平台（并行调用方自行调度）
+     * @param key 平台 API Key（调用前已确认非空）
+     */
+    suspend fun uploadSample(
+        id: PlatformId,
+        key: String?,
+        fileName: String,
+        fileBytes: ByteArray,
+        hashes: HashTriple
+    ): UploadResult {
+        if (key.isNullOrBlank()) {
+            return UploadResult(id, UploadStatus.FAILED, "未配置 API Key")
+        }
+        return try {
+            withTimeout(UPLOAD_TIMEOUT_MS) {
+                when (id) {
+                    PlatformId.VIRUSTOTAL -> VirusTotalApi.upload(key, fileName, fileBytes, hashes)
+                    PlatformId.MALWAREBAZAAR -> MalwareBazaarApi.upload(key, fileName, fileBytes, hashes)
+                    PlatformId.HYBRIDANALYSIS -> HybridAnalysisApi.upload(key, fileName, fileBytes, hashes)
+                    PlatformId.JOESANDBOX -> JoeSandboxApi.upload(key, fileName, fileBytes, hashes)
+                    PlatformId.ANYRUN -> AnyRunApi.upload(key, fileName, fileBytes, hashes)
+                    PlatformId.THREATBOOK -> ThreatBookApi.upload(key, fileName, fileBytes, hashes)
+                    PlatformId.SANDBOX360 -> Sandbox360Api.upload(key, fileName, fileBytes, hashes)
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            UploadResult(id, UploadStatus.FAILED, "上传超时")
+        } catch (e: Exception) {
+            UploadResult(id, UploadStatus.FAILED, "网络异常: ${e.message?.take(80) ?: e.javaClass.simpleName}")
+        }
+    }
 
     /** 聚合所有平台结果为一份报告 */
     fun aggregate(input: QueryInput, results: Map<PlatformId, PlatformResult>): AggregatedReport {

@@ -4,6 +4,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
@@ -77,6 +78,31 @@ object Http {
         }
         return execute(buildRequest(url, headers).post(bodyStr.toRequestBody(FORM)).build())
     }
+
+    /**
+     * multipart/form-data 文件上传（样本提交至各平台）
+     * @param fileField 文件表单字段名（VT/HA/ANYRUN/TB/MB=“file”，Joe=“sample”，360=“file_list”）
+     */
+    suspend fun postMultipart(
+        url: String,
+        fileField: String,
+        fileName: String,
+        fileBytes: ByteArray,
+        fields: Map<String, String> = emptyMap(),
+        vararg headers: Pair<String, String>
+    ): HttpResp {
+        val fileBody = fileBytes.toRequestBody(OCTET_STREAM)
+        val body = MultipartBody.Builder()
+            .setType(MultipartBody.FORM)
+            .apply {
+                fields.forEach { (k, v) -> addFormDataPart(k, v) }
+                addFormDataPart(fileField, fileName, fileBody)
+            }
+            .build()
+        return execute(buildRequest(url, headers).post(body).build())
+    }
+
+    private val OCTET_STREAM = "application/octet-stream".toMediaType()
 
     private fun buildRequest(url: String, headers: Array<out Pair<String, String>>): Request.Builder {
         val b = Request.Builder().url(url)

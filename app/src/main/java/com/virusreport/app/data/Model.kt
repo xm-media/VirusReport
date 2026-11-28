@@ -30,7 +30,7 @@ object Platforms {
     /** 仓库链接（设置页展示） */
     const val REPO_URL = "https://github.com/xm-media/VirusReport"
     /** 当前版本标记 */
-    const val APP_VERSION = "1.1.0-beta"
+    const val APP_VERSION = "1.2.0-beta"
 
     val all: List<PlatformMeta> = listOf(
         PlatformMeta(PlatformId.VIRUSTOTAL, "VirusTotal", "https://www.virustotal.com/gui/my-apikey", "V", 0xFF3B7DD8),
@@ -79,7 +79,9 @@ data class HashTriple(
 data class QueryInput(
     val hashes: HashTriple,
     val localFileName: String? = null,
-    val localFileSize: Long? = null
+    val localFileSize: Long? = null,
+    /** 本地文件 Uri（持久化授权后可再次读取，用于样本上传） */
+    val localFileUri: String? = null
 )
 
 /** 单平台查询结果 */
@@ -112,6 +114,17 @@ data class PlatformResult(
 ) {
     val hasData: Boolean get() = status == QueryStatus.SUCCESS
 }
+
+/** 上传提交状态 */
+enum class UploadStatus { SUBMITTED, FAILED }
+
+/** 单平台样本上传结果 */
+data class UploadResult(
+    val platform: PlatformId,
+    val status: UploadStatus,
+    val detail: String? = null,
+    val reportUrl: String? = null
+)
 
 /** 聚合后的完整报告 */
 data class AggregatedReport(
