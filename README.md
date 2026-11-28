@@ -1,8 +1,8 @@
-# 病毒样本分析报告查询 App（VirusReport）v1.1.0-beta
+# 病毒样本分析报告查询 App（VirusReport）v1.2.0-beta
 
 一个安卓端**病毒样本多源情报查询工具**：上传文件或输入哈希，**并行查询 7 个威胁情报 / 沙箱平台**，按统一报告样式汇总展示检出率、威胁标签、多源结论与检测明细。
 
-> 当前版本：**1.1.0-beta**（新增免 API Key 查询 Beta 通道与 API Key 备份还原功能）
+> 当前版本：**1.2.0-beta**（新增「查不到就主动上传样本分析」功能）
 
 ## 功能概览
 
@@ -13,6 +13,7 @@
   - 顶部概览卡片：检出率环形图、威胁标签（恶意/可疑/安全/未知）、威胁名称、文件名、类型/大小/首见时间、SHA256/SHA1/MD5（点击复制）、检出统计
   - 中部「多源情报」：各平台结论彩色 Chip（恶意=红 / 可疑=黄 / 未知=灰 / 安全=绿，另有未配置/无数据/查询失败状态）
   - 底部「检测明细」表格：引擎名 | 结论 | 检测结果，支持「仅报毒 / 全部」筛选
+- **主动上传样本分析（新）**：文件查询且有平台未收录时，自动出现上传卡片——勾选目标平台（默认全选未检出且已配置 Key 的平台）一键提交样本，各平台并行上传、逐个显示受理结果，完成后可「重新查询报告」拉取新报告
 
 ### 设置页（API Key 管理）
 - **免 API Key 查询（Beta）**：顶部独立开关，开启后未配置 Key 的 VirusTotal 走网页公开通道查询完整报告（检出率 + 多引擎明细）；其余平台仍用各自的 Key
@@ -38,6 +39,20 @@
 | 360沙箱云 | https://ata.360.net/account/info | `GET /api/v2/task/search?query={hash}` |
 
 > 部分平台（VirusTotal、ANY.RUN、微步、360）在国内网络环境下可能需要代理访问。
+
+### 上传接口（主动上传样本分析）
+
+| 平台 | 上传接口 | 说明 |
+|---|---|---|
+| VirusTotal | `POST /api/v3/files` | 免费版 20 次/天、4 次/分，≤32MB |
+| MalwareBazaar | `POST /api/v1/` (`upload_sample`) | 需 abuse.ch 授权账号 |
+| HybridAnalysis | `POST /api/v2/submit/file` | ≤100MB，约 2-5 分钟出报告 |
+| JoeSandbox | `POST /v2/submission/new` | 自动 accept-tac |
+| ANY.RUN | `POST /v1/analysis` | 需订阅；交互式沙箱约 1-3 分钟 |
+| 微步在线 | `POST /api.threatbook.cn/v3/file/upload` | ≤100MB |
+| 360沙箱云 | `POST /api/v2/task/submit` | category=file + config_map |
+
+> 应用统一限制上传文件 ≤32MB（以最严格的 VT 免费版为基准）。上传后的报告生成时间：VT 数分钟、沙箱类 1-10 分钟；在卡片点「重新查询报告」即可拉取。
 
 ## 环境要求
 
@@ -74,17 +89,17 @@ app/src/main/java/com/virusreport/app/
 ├── App.kt                      # Application：初始化 KeyStore
 ├── MainActivity.kt             # 入口 + 路由（主页/设置，带转场动画）
 ├── data/
-│   ├── Model.kt                # 领域模型（平台、结论、状态、报告）
+│   ├── Model.kt                # 领域模型（平台、结论、状态、报告、上传结果）
 │   ├── ApiKeyStore.kt          # 加密 Key 存储 + 备份导出/导入
 │   ├── AppPrefs.kt             # 普通偏好（免Key模式开关等）
-│   ├── Http.kt                 # OkHttp 协程封装
+│   ├── Http.kt                 # OkHttp 协程封装 + multipart 上传
 │   ├── Fmt.kt                  # 哈希校验 / 大小 / 日期工具
 │   ├── HashUtils.kt            # 文件哈希流式计算
-│   ├── QueryEngine.kt          # 并行查询调度 + 结果聚合 + 免Key通道
-│   └── platforms/              # 7 个平台 API 客户端（查询 + Key 校验）
+│   ├── QueryEngine.kt          # 并行查询调度 + 结果聚合 + 上传调度
+│   └── platforms/              # 7 个平台 API 客户端（查询 + Key 校验 + 上传）
 └── ui/
     ├── theme/                  # 主题与配色
-    ├── home/                   # 主页：查询栏、概览卡、多源 Chip、明细表
+    ├── home/                   # 主页：查询栏、概览卡、多源 Chip、明细表、上传卡片
     └── settings/               # 设置页：免Key开关、Key 卡片、备份还原、仓库链接、清除
 ```
 
@@ -95,6 +110,7 @@ app/src/main/java/com/virusreport/app/
 3. 回到主页，选择文件或粘贴哈希，点击「查询」
 4. 查看聚合报告；未配置 Key 的平台会显示灰色「未配置」Chip，配置越多信息越全
 5. 点击哈希行可复制对应值；部分平台 Chip 右侧 ↗ 可跳转 Web 报告
+6. 文件查询有平台未收录时，卡片会提示「主动上传样本分析」——勾选平台提交样本，数分钟后点「重新查询报告」
 
 ## 免 Key 模式（Beta）说明
 
@@ -137,4 +153,4 @@ app/src/main/java/com/virusreport/app/
 
 ## 免责声明
 
-本工具仅做**哈希级查询**（不上传文件本体），数据结论来自各平台公开 API，仅供安全研究参考。
+本工具查询阶段仅做**哈希级查询**（不上传文件本体）；「主动上传样本分析」需用户明确勾选平台并点击提交后才会上传文件。数据结论来自各平台公开 API，仅供安全研究参考。
