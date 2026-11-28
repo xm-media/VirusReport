@@ -3,6 +3,7 @@ package com.virusreport.app.ui.home
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -20,14 +21,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -41,6 +46,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -61,6 +67,8 @@ import com.virusreport.app.data.PlatformId
 import com.virusreport.app.data.Platforms
 import com.virusreport.app.data.QueryStatus
 import com.virusreport.app.data.RowCategory
+import com.virusreport.app.data.UploadResult
+import com.virusreport.app.data.UploadStatus
 import com.virusreport.app.data.Verdict
 import com.virusreport.app.ui.theme.AccentPurple
 import com.virusreport.app.ui.theme.BgGray
@@ -83,6 +91,7 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
     val vm: HomeViewModel = viewModel()
     val state by vm.uiState.collectAsState()
     val platformResults by vm.platformResults.collectAsState()
+    val uploadState by vm.uploadState.collectAsState()
     val context = LocalContext.current
 
     val filePicker = rememberLauncherForActivityResult(
@@ -218,6 +227,20 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
                                     s.report.platformResults[pid]?.let { PlatformChip(it) }
                                 }
                             }
+                        }
+                    }
+                    // 查不到报告（文件查询）时：主动上传样本分析
+                    item {
+                        val notFoundCount = s.report.platformResults.values
+                            .count { it.status == QueryStatus.NOT_FOUND }
+                        if (s.report.input.localFileUri != null && notFoundCount > 0) {
+                            UploadAnalysisCard(
+                                report = s.report,
+                                uploadState = uploadState,
+                                onUpload = { vm.submitUpload(it) },
+                                onRerun = { vm.rerunQuery() },
+                                busy = vm.busy
+                            )
                         }
                     }
                     item { DetectionTableCard(report = s.report) }
@@ -584,6 +607,281 @@ private fun DetectionTableCard(report: AggregatedReport) {
                         modifier = Modifier.padding(horizontal = 4.dp)
                     )
                 }
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* 主动上传样本分析卡片（文件查询且有平台未收录时出现）                    */
+/* ------------------------------------------------------------------ */
+
+@Composable
+private fun UploadAnalysisCard(
+    report: AggregatedReport,
+    uploadState: HomeViewModel.UploadState,
+    onUpload: (Set<PlatformId>) -> Unit,
+    onRerun: () -> Unit,
+    busy: Boolean
+) {
+    val notFoundCount = report.platformResults.values.count { it.status == QueryStatus.NOT_FOUND }
+
+    // 已配置 Key 的平台（状态非 NOT_CONFIGURED 即有 Key；免Key通道 VT 视作可用）
+    val configuredPids = PlatformId.entries.filter {
+        report.platformResults[it]?.status != QueryStatus.NOT_CONFIGURED
+    }
+    // 未检出且可上传的候选（默认全选）
+    val candidates = PlatformId.entries.filter {
+        report.platformResults[it]?.status == QueryStatus.NOT_FOUND && it in configuredPids
+    }
+    val selected = remember(report) {
+        mutableStateMapOf<PlatformId, Boolean>().apply {
+            candidates.forEach { this[it] = true }
+        }
+    }
+    val tooLarge = (report.input.localFileSize ?: 0L) > 32L * 1024 * 1024
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(AccentPurple.copy(alpha = 0.10f), Color.White)
+                )
+            )
+            .padding(16.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(CircleShape)
+                    .background(AccentPurple.copy(alpha = 0.14f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Outlined.CloudUpload,
+                    contentDescription = null,
+                    tint = AccentPurple,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "主动上传样本分析",
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                color = TextPrimary
+            )
+            Spacer(Modifier.width(8.dp))
+            PillLabel(text = "$notFoundCount 个平台未收录", fg = ThreatAmber, bg = ThreatAmberBg)
+        }
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "将该文件提交至所选平台进行引擎 / 沙箱分析，数分钟后可重新查询获取报告。" +
+                    "上传将消耗平台配额（VT 免费版 20 次/天，≤32MB）。",
+            fontSize = 11.sp,
+            color = TextSecondary,
+            lineHeight = 16.sp
+        )
+
+        when (uploadState) {
+            is HomeViewModel.UploadState.Idle -> {
+                if (candidates.isEmpty()) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "没有可上传的平台：未检出的平台均未配置 API Key，请先到设置页配置。",
+                        fontSize = 11.sp,
+                        color = TextSecondary
+                    )
+                } else if (tooLarge) {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        "文件超过 32MB，超出可上传上限。",
+                        fontSize = 11.sp,
+                        color = ThreatRed
+                    )
+                } else {
+                    Spacer(Modifier.height(10.dp))
+                    candidates.forEach { pid ->
+                        val meta = Platforms.meta(pid)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(Color.White)
+                                .border(0.75.dp, BorderLight, RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(22.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(meta.colorHex)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    meta.initial,
+                                    color = Color.White,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                meta.displayName,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Checkbox(
+                                checked = selected[pid] ?: false,
+                                onCheckedChange = { selected[pid] = it }
+                            )
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                    val selectedIds = candidates.filter { selected[it] == true }.toSet()
+                    Button(
+                        onClick = { onUpload(selectedIds) },
+                        enabled = selectedIds.isNotEmpty() && !busy,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentPurple),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(
+                            Icons.Outlined.CloudUpload,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            "上传样本至 ${selectedIds.size} 个平台",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
+            is HomeViewModel.UploadState.Uploading -> {
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    CircularProgressIndicator(
+                        strokeWidth = 2.5.dp,
+                        color = AccentPurple,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        "正在上传 ${uploadState.done} / ${uploadState.total} 个平台…",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = TextPrimary
+                    )
+                }
+            }
+
+            is HomeViewModel.UploadState.Done -> {
+                Spacer(Modifier.height(10.dp))
+                val okCount = uploadState.results.values.count { it.status == UploadStatus.SUBMITTED }
+                Text(
+                    "提交完成：$okCount / ${uploadState.results.size} 个平台受理",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = if (okCount > 0) ThreatGreen else ThreatRed
+                )
+                Spacer(Modifier.height(8.dp))
+                uploadState.results.forEach { (_, r) ->
+                    val meta = Platforms.meta(r.platform)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(Color(meta.colorHex)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                meta.initial,
+                                color = Color.White,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                meta.displayName,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary
+                            )
+                            Text(
+                                r.detail ?: "",
+                                fontSize = 10.5.sp,
+                                color = if (r.status == UploadStatus.SUBMITTED) TextSecondary else ThreatRed,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (r.status == UploadStatus.SUBMITTED) {
+                            Icon(
+                                Icons.Filled.Check,
+                                contentDescription = "已受理",
+                                tint = ThreatGreen,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+                Spacer(Modifier.height(12.dp))
+                Button(
+                    onClick = onRerun,
+                    enabled = !busy,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentPurple),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        Icons.Outlined.Refresh,
+                        contentDescription = null,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text("重新查询报告", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "提示：沙箱类平台分析需数分钟，稍后重新查询可见报告",
+                    fontSize = 10.5.sp,
+                    color = TextSecondary,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
+            }
+
+            is HomeViewModel.UploadState.Failed -> {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    uploadState.message,
+                    fontSize = 12.sp,
+                    color = ThreatRed,
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
             }
         }
     }
