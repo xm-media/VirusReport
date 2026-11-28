@@ -7,7 +7,6 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
-# 同一分支新推送取消进行中的旧构建，节省额度
 concurrency:
   group: build-${{ github.ref }}
   cancel-in-progress: true
@@ -16,6 +15,11 @@ jobs:
   build:
     name: Build Debug APK
     runs-on: ubuntu-latest
+
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+      GRADLE_OPTS: -Dorg.gradle.daemon=false
 
     steps:
       - name: Checkout repository
@@ -27,8 +31,8 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # ubuntu-latest 镜像已内置 Android SDK（含 platforms / build-tools），
+      # 无需 android-actions/setup-android，AGP 会自动补装缺失组件
 
       - name: Set up Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
@@ -38,7 +42,7 @@ jobs:
       # 仓库未包含二进制 gradle-wrapper.jar（API 无法提交二进制），
       # 直接使用 setup-gradle 安装的 Gradle 构建，效果与 ./gradlew 一致
       - name: Build Debug APK
-        run: gradle assembleDebug --stacktrace
+        run: gradle assembleDebug --stacktrace --no-daemon
 
       - name: Show APK info
         run: |
