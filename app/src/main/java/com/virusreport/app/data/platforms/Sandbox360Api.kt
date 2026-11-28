@@ -9,6 +9,8 @@ import com.virusreport.app.data.PlatformId
 import com.virusreport.app.data.PlatformResult
 import com.virusreport.app.data.QueryStatus
 import com.virusreport.app.data.RowCategory
+import com.virusreport.app.data.UploadResult
+import com.virusreport.app.data.UploadStatus
 import com.virusreport.app.data.Verdict
 import com.virusreport.app.data.doubleOrNull
 import com.virusreport.app.data.longOrNull
@@ -158,6 +160,41 @@ object Sandbox360Api {
         }
     }
 
+    /** 主动上传样本：POST /api/v2/task/submit（multipart "file_list"，category=file） */
+    suspend fun upload(
+        apiKey: String,
+        fileName: String,
+        fileBytes: ByteArray,
+        hashes: HashTriple
+    ): UploadResult {
+        val configMap = org.json.JSONObject().put(fileName, org.json.JSONObject()).toString()
+        val resp = Http.postMultipart(
+            "$BASE/task/submit", "file_list", fileName, fileBytes,
+            fields = mapOf("category" to "file", "config_map" to configMap),
+            headers = arrayOf("Authorization" to "Token $apiKey")
+        )
+        if (resp.code != 200) {
+            return failed("HTTP ${resp.code}: ${resp.jsonMessage ?: "上传失败"}")
+        }
+        val obj = resp.jsonObject ?: return failed("响应解析失败")
+        if (obj.optInt("code", -1) != 0) {
+            return failed(obj.strOrNull("message") ?: "上传失败")
+        }
+        // data.task_id 可能为单个或数组
+        val data = obj.optObjOrNull("data")
+        val taskId: String? = data?.let { d ->
+            when (val v = d.opt("task_id")) {
+                is org.json.JSONArray -> if (v.length() > 0) v.opt(0).toString() else null
+                else -> v?.toString()
+            }
+        }
+        return UploadResult(
+            PlatformId.SANDBOX360, UploadStatus.SUBMITTED,
+            "已提交沙箱检测（约 2 分钟出报告）",
+            reportUrl = taskId?.let { "https://ata.360.net/report/index/$it" }
+        )
+    }
+
     private fun notFound() = PlatformResult(
         platform = PlatformId.SANDBOX360,
         status = QueryStatus.NOT_FOUND,
@@ -168,5 +205,9 @@ object Sandbox360Api {
         platform = PlatformId.SANDBOX360,
         status = QueryStatus.ERROR,
         detail = msg
+    )
+
+    private fun failed(msg: String) = UploadResult(
+        PlatformId.SANDBOX360, UploadStatus.FAILED, msg
     )
 }

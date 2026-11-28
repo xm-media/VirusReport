@@ -9,6 +9,8 @@ import com.virusreport.app.data.PlatformId
 import com.virusreport.app.data.PlatformResult
 import com.virusreport.app.data.QueryStatus
 import com.virusreport.app.data.RowCategory
+import com.virusreport.app.data.UploadResult
+import com.virusreport.app.data.UploadStatus
 import com.virusreport.app.data.Verdict
 import com.virusreport.app.data.intOrNull
 import com.virusreport.app.data.longOrNull
@@ -129,9 +131,41 @@ object ThreatBookApi {
         }
     }
 
+    /** 主动上传样本：POST /v3/file/upload（multipart "file" + apikey） */
+    suspend fun upload(
+        apiKey: String,
+        fileName: String,
+        fileBytes: ByteArray,
+        hashes: HashTriple
+    ): UploadResult {
+        val resp = Http.postMultipart(
+            "https://api.threatbook.cn/v3/file/upload", "file", fileName, fileBytes,
+            fields = mapOf("apikey" to apiKey)
+        )
+        if (resp.code != 200) {
+            return failed("HTTP ${resp.code}: ${resp.jsonMessage ?: "上传失败"}")
+        }
+        val obj = resp.jsonObject ?: return failed("响应解析失败")
+        return if (obj.optInt("response_code", -1) == 0) {
+            val data = obj.optObjOrNull("data")
+            UploadResult(
+                PlatformId.THREATBOOK, UploadStatus.SUBMITTED,
+                "已提交云端分析（沙箱报告数分钟后可查）",
+                reportUrl = data?.strOrNull("permalink")
+                    ?: hashes.sha256?.let { "https://x.threatbook.cn/v5/file_detail?sha256=$it" }
+            )
+        } else {
+            failed(obj.strOrNull("verbose_msg") ?: "上传失败")
+        }
+    }
+
     private fun errorResult(msg: String) = PlatformResult(
         platform = PlatformId.THREATBOOK,
         status = QueryStatus.ERROR,
         detail = msg
+    )
+
+    private fun failed(msg: String) = UploadResult(
+        PlatformId.THREATBOOK, UploadStatus.FAILED, msg
     )
 }

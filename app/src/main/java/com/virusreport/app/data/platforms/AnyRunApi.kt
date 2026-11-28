@@ -9,6 +9,8 @@ import com.virusreport.app.data.PlatformId
 import com.virusreport.app.data.PlatformResult
 import com.virusreport.app.data.QueryStatus
 import com.virusreport.app.data.RowCategory
+import com.virusreport.app.data.UploadResult
+import com.virusreport.app.data.UploadStatus
 import com.virusreport.app.data.Verdict
 import com.virusreport.app.data.optArrOrNull
 import com.virusreport.app.data.optObjOrNull
@@ -118,6 +120,37 @@ object AnyRunApi {
         }
     }
 
+    /** 主动上传样本：POST /v1/analysis（multipart "file"，env_os=windows-10） */
+    suspend fun upload(
+        apiKey: String,
+        fileName: String,
+        fileBytes: ByteArray,
+        hashes: HashTriple
+    ): UploadResult {
+        val resp = Http.postMultipart(
+            "https://api.any.run/v1/analysis", "file", fileName, fileBytes,
+            fields = mapOf("env_os" to "windows-10", "opt_timeout" to "60"),
+            headers = arrayOf("Authorization" to apiKey)
+        )
+        return when {
+            resp.code == 200 -> {
+                val data = resp.jsonObject?.optObjOrNull("data")
+                val taskId = data?.strOrNull("taskId")
+                    ?: data?.optObjOrNull("analysis")?.strOrNull("taskId")
+                UploadResult(
+                    PlatformId.ANYRUN, UploadStatus.SUBMITTED,
+                    "已提交交互式沙箱（约 1-3 分钟出报告）",
+                    reportUrl = taskId?.let { "https://app.any.run/tasks/$it" }
+                )
+            }
+            resp.code == 401 || resp.code == 403 -> failed("API Key 无效或无权限")
+            resp.code == 402 -> failed("配额不足或需要付费订阅")
+            resp.code == 429 -> failed("触发限速，请稍后重试")
+            resp.code == 413 -> failed("文件超出大小限制")
+            else -> failed(resp.jsonMessage ?: "HTTP ${resp.code} 上传失败")
+        }
+    }
+
     private fun notFound() = PlatformResult(
         platform = PlatformId.ANYRUN,
         status = QueryStatus.NOT_FOUND,
@@ -128,5 +161,9 @@ object AnyRunApi {
         platform = PlatformId.ANYRUN,
         status = QueryStatus.ERROR,
         detail = msg
+    )
+
+    private fun failed(msg: String) = UploadResult(
+        PlatformId.ANYRUN, UploadStatus.FAILED, msg
     )
 }
