@@ -24,13 +24,21 @@ class HttpResp(val code: Int, val body: String?) {
     val jsonMessage: String?
         get() = jsonObject?.let { obj ->
             when {
-                obj.has("error") && obj.optJSONObject("error") != null ->
-                    obj.optJSONObject("error")?.optString("message")
+                obj.has("error") && obj.optJSONObject("error") != null -> {
+                    // 标准 {error:{code,message}} 结构（BrewTotal 等）
+                    val e = obj.optJSONObject("error")
+                    listOfNotNull(
+                        e?.optString("message")?.takeIf { it.isNotBlank() },
+                        e?.optString("code")?.takeIf { it.isNotBlank() && it != "null" }
+                    ).joinToString(" ")
+                }
                 obj.has("error") -> obj.optString("error")
+                // HybridAnalysis 等使用 errorMessage 字段
+                obj.has("errorMessage") -> obj.optString("errorMessage")
                 obj.has("verbose_msg") -> obj.optString("verbose_msg")
                 obj.has("message") -> obj.optString("message")
                 else -> null
-            }?.takeIf { it.isNotBlank() }
+            }?.takeIf { it.isNotBlank() && it != "null" }
         }
 }
 
@@ -81,7 +89,7 @@ object Http {
 
     /**
      * multipart/form-data 文件上传（样本提交至各平台）
-     * @param fileField 文件表单字段名（VT/HA/ANYRUN/TB/MB=“file”，Joe=“sample”，360=“file_list”）
+     * @param fileField 文件表单字段名（VT/HA/TB/MB/BrewTotal=“file”，360=“file_list”）
      */
     suspend fun postMultipart(
         url: String,

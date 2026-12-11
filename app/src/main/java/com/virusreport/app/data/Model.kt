@@ -1,45 +1,52 @@
 package com.virusreport.app.data
 
 /**
- * 支持的 7 个威胁情报 / 沙箱平台
+ * 支持的 6 个威胁情报 / 沙箱平台
  */
 enum class PlatformId(val key: String) {
     VIRUSTOTAL("vt"),
     MALWAREBAZAAR("mb"),
     HYBRIDANALYSIS("ha"),
-    JOESANDBOX("joe"),
-    ANYRUN("anyrun"),
     THREATBOOK("threatbook"),
-    SANDBOX360("sandbox360");
+    SANDBOX360("sandbox360"),
+    BREWTOTAL("brewtotal");
 
     companion object {
         fun fromStorageKey(k: String): PlatformId? = entries.firstOrNull { it.key == k }
     }
 }
 
-/** 平台静态元信息：展示名、API Key 领取地址、首字母、品牌色 */
+/** 平台静态元信息：展示名、API Key 领取地址、首字母、品牌色、样本上传上限 */
 data class PlatformMeta(
     val id: PlatformId,
     val displayName: String,
     val keyUrl: String,
     val initial: String,
-    val colorHex: Long
+    val colorHex: Long,
+    /** 该平台样本上传体积上限（字节） */
+    val maxUploadBytes: Long = 32L * 1024 * 1024
 )
 
 object Platforms {
     /** 仓库链接（设置页展示） */
     const val REPO_URL = "https://github.com/xm-media/VirusReport"
+    /** GitHub Releases API（应用内更新） */
+    const val RELEASE_API = "https://api.github.com/repos/xm-media/VirusReport/releases/latest"
     /** 当前版本标记 */
-    const val APP_VERSION = "1.3.0-beta"
+    const val APP_VERSION = "1.5.0-beta"
+    /** QQ 交流群号 */
+    const val QQ_GROUP = "418916519"
+
+    /** 应用统一硬上限（取各平台最大值，防内存溢出） */
+    const val MAX_GLOBAL_UPLOAD_BYTES: Long = 100L * 1024 * 1024
 
     val all: List<PlatformMeta> = listOf(
-        PlatformMeta(PlatformId.VIRUSTOTAL, "VirusTotal", "https://www.virustotal.com/gui/my-apikey", "V", 0xFF3B7DD8),
-        PlatformMeta(PlatformId.MALWAREBAZAAR, "MalwareBazaar", "https://auth.abuse.ch/", "M", 0xFFE23B3B),
-        PlatformMeta(PlatformId.HYBRIDANALYSIS, "HybridAnalysis", "https://www.hybrid-analysis.com/my-profile?tab=%23api-key-tab", "H", 0xFFE8853D),
-        PlatformMeta(PlatformId.JOESANDBOX, "JoeSandbox", "https://jbxcloud.joesecurity.org/user/settings", "J", 0xFF2FA5A0),
-        PlatformMeta(PlatformId.ANYRUN, "ANY.RUN", "https://app.any.run/profile", "A", 0xFF5865F2),
-        PlatformMeta(PlatformId.THREATBOOK, "微步在线", "https://x.threatbook.cn/v5/myApi", "T", 0xFF1E9BD6),
-        PlatformMeta(PlatformId.SANDBOX360, "360沙箱云", "https://ata.360.net/account/info", "3", 0xFF33A852)
+        PlatformMeta(PlatformId.VIRUSTOTAL, "VirusTotal", "https://www.virustotal.com/gui/my-apikey", "V", 0xFF3B7DD8, 32L * 1024 * 1024),
+        PlatformMeta(PlatformId.MALWAREBAZAAR, "MalwareBazaar", "https://auth.abuse.ch/", "M", 0xFFE23B3B, 50L * 1024 * 1024),
+        PlatformMeta(PlatformId.HYBRIDANALYSIS, "HybridAnalysis", "https://www.hybrid-analysis.com/my-profile?tab=%23api-key-tab", "H", 0xFFE8853D, 100L * 1024 * 1024),
+        PlatformMeta(PlatformId.THREATBOOK, "微步在线", "https://x.threatbook.cn/v5/myApi", "T", 0xFF1E9BD6, 100L * 1024 * 1024),
+        PlatformMeta(PlatformId.SANDBOX360, "360沙箱云", "https://ata.360.net/account/info", "3", 0xFF33A852, 100L * 1024 * 1024),
+        PlatformMeta(PlatformId.BREWTOTAL, "BrewTotal", "https://brew.virusmark.com/", "B", 0xFFD97706, 64L * 1024 * 1024)
     )
 
     fun meta(id: PlatformId): PlatformMeta = all.first { it.id == id }
@@ -105,6 +112,14 @@ data class PlatformResult(
     val totalCount: Int? = null,
     /** 多引擎检测明细 */
     val rows: List<DetectionRow> = emptyList(),
+    /** 动态行为标签（MB tags、HA classification_tags、VT tags） */
+    val behaviorTags: List<String> = emptyList(),
+    /** 外联指标（域名 / IP / URL） */
+    val networkIndicators: List<String> = emptyList(),
+    /** 数字签名信息（已签名 / 未签名及签名者） */
+    val signatureInfo: String? = null,
+    /** 恶意软件类型（trojan / ransomware 等，来自 VT popular_threat_category 等） */
+    val typeLabel: String? = null,
     /** Chip 下方的补充说明 */
     val note: String? = null,
     /** 平台 Web 报告链接 */
@@ -149,6 +164,14 @@ data class AggregatedReport(
     val harmlessCount: Int,
     /** 合并后的检测明细 */
     val rows: List<DetectionRow>,
+    /** 合并后的动态行为标签 */
+    val behaviorTags: List<String>,
+    /** 合并后的外联指标 */
+    val networkIndicators: List<String>,
+    /** 数字签名信息（任一平台返回） */
+    val signatureInfo: String?,
+    /** 恶意软件类型标签 */
+    val typeLabel: String?,
     /** 各平台结果（含失败/未配置） */
     val platformResults: Map<PlatformId, PlatformResult>
 )
