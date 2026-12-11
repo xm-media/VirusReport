@@ -9,6 +9,7 @@ import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -32,9 +34,13 @@ import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Insights
+import androidx.compose.material.icons.outlined.Label
+import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
@@ -106,8 +112,22 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
     ) { uri -> uri?.let { vm.submitFile(it) } }
 
     var hashInput by remember { mutableStateOf("") }
+    // 检测明细筛选状态（仅报毒 / 全部），跨查询保留
+    var onlyDetected by remember { mutableStateOf(true) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    // 液态玻璃背景：柔和渐变
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(
+                Brush.verticalGradient(
+                    0f to BgGray,
+                    0.35f to Color(0xFFE9ECFB),
+                    0.7f to Color(0xFFECEFF9),
+                    1f to BgGray
+                )
+            )
+    ) {
         // ---------- 顶部栏 ----------
         Surface(color = BgGray) {
             Row(
@@ -193,7 +213,7 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
                 is HomeViewModel.UiState.Querying -> {
                     item {
                         ProgressCard(
-                            title = "正在并行查询 7 个平台",
+                            title = "正在并行查询 6 个平台",
                             subtitle = "已返回 ${platformResults.size} / ${PlatformId.entries.size} 个平台"
                         )
                     }
@@ -252,7 +272,47 @@ fun HomeScreen(onOpenSettings: () -> Unit) {
                             )
                         }
                     }
-                    item { DetectionTableCard(report = s.report) }
+                    // 情报 IOC 表格 + 行为检测（微步报告样式）
+                    item { IocCard(report = s.report) }
+                    item { BehaviorCard(report = s.report) }
+                    // 检测明细：表头卡（结论标注 + 筛选），行通过 items 惰性渲染（解决滑动卡顿 + 完整显示）
+                    item {
+                        DetectionTableHeaderCard(
+                            report = s.report,
+                            onlyDetected = onlyDetected,
+                            onFilterChange = { onlyDetected = it }
+                        )
+                    }
+                    val displayRows = if (onlyDetected) {
+                        s.report.rows.filter {
+                            it.category == RowCategory.MALICIOUS || it.category == RowCategory.SUSPICIOUS
+                        }
+                    } else {
+                        s.report.rows
+                    }
+                    itemsIndexed(
+                        displayRows,
+                        key = { i, r -> "$i-${r.engine}-${r.result}" }
+                    ) { index, row ->
+                        DetectionRowLine(
+                            row = row,
+                            isLast = index == displayRows.lastIndex
+                        )
+                    }
+                    if (displayRows.isEmpty()) {
+                        item {
+                            Text(
+                                text = if (onlyDetected) "无引擎报毒记录" else "无检测数据",
+                                fontSize = 12.sp,
+                                color = TextSecondary,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 16.dp),
+                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                            )
+                        }
+                    }
+                    item { Spacer(Modifier.height(10.dp)) }
                 }
 
                 is HomeViewModel.UiState.Failed -> Unit
@@ -371,7 +431,7 @@ private fun IdleGuideCard() {
         }
         Spacer(Modifier.height(8.dp))
         GuideLine("1", "上传本地文件，自动计算 MD5 / SHA1 / SHA256；或直接粘贴哈希值查询")
-        GuideLine("2", "并行请求 VirusTotal、MalwareBazaar、HybridAnalysis、JoeSandbox、ANY.RUN、微步在线、360沙箱云 7 个平台")
+        GuideLine("2", "并行请求 VirusTotal、MalwareBazaar、HybridAnalysis、微步在线、360沙箱云、BrewTotal 6 个平台")
         GuideLine("3", "按平台结论（恶意 / 可疑 / 未知 / 安全）彩色标签汇总展示，附多引擎检测明细")
         GuideLine("4", "首次使用请在右上角「设置」中配置各平台 API Key；或开启「免 API Key 查询（Beta）」体验 VirusTotal 公开报告")
     }
@@ -421,19 +481,7 @@ private fun SummaryCard(report: AggregatedReport) {
     val vs = report.overallVerdict.style()
     val tint = vs.fg
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(tint.copy(alpha = 0.14f), Color.White, Color.White),
-                    startY = 0f,
-                    endY = 620f
-                )
-            )
-            .padding(18.dp)
-    ) {
+    GlassCard(corner = 24.dp, elevation = 6.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             DonutChart(
                 detected = report.ringDetected,
@@ -551,71 +599,365 @@ fun SectionCard(title: String, subtitle: String? = null, content: @Composable ()
 }
 
 /* ------------------------------------------------------------------ */
-/* 检测明细表格                                                          */
+/* 检测明细：表头卡（总体结论标注 + 家族/类型 + 筛选），行由外层 items 惰性渲染 */
 /* ------------------------------------------------------------------ */
 
 @Composable
-private fun DetectionTableCard(report: AggregatedReport) {
+private fun DetectionTableHeaderCard(
+    report: AggregatedReport,
+    onlyDetected: Boolean,
+    onFilterChange: (Boolean) -> Unit
+) {
+    val vs = report.overallVerdict.style()
     val detectedCount = report.rows.count {
         it.category == RowCategory.MALICIOUS || it.category == RowCategory.SUSPICIOUS
     }
-    var onlyDetected by remember(report) { mutableStateOf(true) }
-    val rows = remember(report, onlyDetected) {
-        if (onlyDetected) {
-            report.rows.filter { it.category == RowCategory.MALICIOUS || it.category == RowCategory.SUSPICIOUS }
-        } else {
-            report.rows
-        }
-    }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color.White)
-            .padding(16.dp)
-    ) {
-        Text("检测明细", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = TextPrimary)
-        Spacer(Modifier.height(3.dp))
-        Text(
-            "引擎名 · 结论 · 检测结果（按结论排序）",
-            fontSize = 11.sp,
-            color = TextSecondary
-        )
+    GlassCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                "检测明细",
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                color = TextPrimary
+            )
+            Spacer(Modifier.width(8.dp))
+            // 总体结论标注
+            PillLabel(text = vs.label, fg = vs.fg, bg = vs.bg)
+            Spacer(Modifier.weight(1f))
+            Text(
+                "${report.rows.size} 条记录",
+                fontSize = 11.sp,
+                color = TextSecondary
+            )
+        }
+        // 家族 / 类型标注
+        val typeInfo = listOfNotNull(
+            report.typeLabel?.let { "类型 $it" },
+            report.threatName?.let { "家族 $it" }
+        ).joinToString(" · ")
+        if (typeInfo.isNotBlank()) {
+            Spacer(Modifier.height(5.dp))
+            Text(typeInfo, fontSize = 11.sp, color = vs.fg, fontWeight = FontWeight.Medium)
+        }
         Spacer(Modifier.height(10.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterPillButton(
                 text = "仅报毒 $detectedCount",
                 selected = onlyDetected,
-                onClick = { onlyDetected = true }
+                onClick = { onFilterChange(true) }
             )
             FilterPillButton(
                 text = "全部 ${report.rows.size}",
                 selected = !onlyDetected,
-                onClick = { onlyDetected = false }
+                onClick = { onFilterChange(false) }
             )
         }
         Spacer(Modifier.height(10.dp))
         TableHeaderRow()
-        if (rows.isEmpty()) {
-            Spacer(Modifier.height(18.dp))
+    }
+}
+
+/** 单条检测行（LazyColumn item，随滚动按需组合） */
+@Composable
+private fun DetectionRowLine(row: com.virusreport.app.data.DetectionRow, isLast: Boolean) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 6.dp)
+    ) {
+        DetectionRowItem(row)
+        if (!isLast) {
+            HorizontalDivider(color = BorderLight.copy(alpha = 0.7f))
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* 动态行为检测卡片（微步样式：高危 / 可疑 / 通用 三级分组）                */
+/* ------------------------------------------------------------------ */
+
+@Composable
+private fun BehaviorCard(report: AggregatedReport) {
+    if (report.behaviorTags.isEmpty()) return
+
+    // 行为分级：0=高危 1=可疑 2=通用（参照微步报告的三级行为分组样式）
+    data class BehaviorItem(val severity: Int, val category: String, val desc: String)
+
+    fun classify(tag: String): BehaviorItem {
+        val t = tag.uppercase()
+        return when {
+            t.contains("KEYLOG") -> BehaviorItem(0, "恶意行为特征", "键盘记录行为")
+            t.contains("INJECT") -> BehaviorItem(0, "恶意行为特征", "进程 / 代码注入")
+            t.contains("RANSOM") -> BehaviorItem(0, "恶意行为特征", "勒索加密行为")
+            t.contains("ROOTKIT") -> BehaviorItem(0, "恶意行为特征", "Rootkit 隐藏机制")
+            t.contains("BACKDOOR") || t.contains("REMOTE") || t.contains("RAT") ->
+                BehaviorItem(0, "恶意行为特征", "远程控制后门")
+            t.contains("TROJAN") -> BehaviorItem(0, "恶意行为特征", "木马程序")
+            t.contains("CREDENTIAL") || t.contains("STEAL") || t.contains("SPY") ->
+                BehaviorItem(0, "恶意行为特征", "窃取凭据 / 隐私数据")
+            t.contains("MINER") -> BehaviorItem(0, "恶意行为特征", "挖矿行为")
+            t.contains("EXPLOIT") -> BehaviorItem(0, "恶意行为特征", "漏洞利用")
+            t.contains("BOTNET") -> BehaviorItem(0, "恶意行为特征", "僵尸网络通信")
+
+            t.contains("PACKED") || t.contains("OBFUS") -> BehaviorItem(1, "一般行为", "加壳 / 代码混淆")
+            t.contains("ANTIVM") || t.contains("ANTI_VM") || t.contains("EVAS") ->
+                BehaviorItem(1, "系统敏感操作", "反虚拟机 / 反分析")
+            t.contains("PERSIST") || t.contains("AUTORUN") -> BehaviorItem(1, "系统敏感操作", "持久化自启动")
+            t.contains("SPREAD") || t.contains("WORM") -> BehaviorItem(1, "系统敏感操作", "蠕虫式传播")
+            t.contains("DOWNLOADER") || t.contains("DOWNLOAD") -> BehaviorItem(1, "系统敏感操作", "下载并执行载荷")
+            t.contains("PROXY") || t.contains("C2") || t.contains("CONNECT") ->
+                BehaviorItem(1, "系统敏感操作", "外联代理 / C2 通信")
+            t.contains("USB") -> BehaviorItem(1, "系统敏感操作", "USB 传播")
+
+            else -> BehaviorItem(2, "一般行为", tag)
+        }
+    }
+
+    val items = report.behaviorTags.take(30).map { classify(it) }
+    val high = items.filter { it.severity == 0 }
+    val mid = items.filter { it.severity == 1 }
+    val low = items.filter { it.severity == 2 }
+
+    GlassCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(AccentPurple.copy(alpha = 0.12f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Outlined.Insights,
+                    contentDescription = null,
+                    tint = AccentPurple,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
             Text(
-                text = if (onlyDetected) "无引擎报毒记录" else "无检测数据",
-                fontSize = 12.sp,
-                color = TextSecondary,
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                "行为检测",
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                color = TextPrimary
             )
-            Spacer(Modifier.height(14.dp))
-        } else {
-            rows.forEachIndexed { index, row ->
-                DetectionRowItem(row)
-                if (index < rows.lastIndex) {
-                    HorizontalDivider(
-                        color = BorderLight.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(horizontal = 4.dp)
+            Spacer(Modifier.weight(1f))
+            Text(
+                "检测到 ${items.size} 条行为指标",
+                fontSize = 11.sp,
+                color = TextSecondary
+            )
+        }
+
+        @Composable
+        fun BehaviorGroup(
+            title: String,
+            count: Int,
+            headerBg: Color,
+            headerFg: Color,
+            tagColor: Color,
+            list: List<BehaviorItem>
+        ) {
+            if (list.isEmpty()) return
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(headerBg)
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("!", fontWeight = FontWeight.Black, color = headerFg, fontSize = 13.sp)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "$title ($count)",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = headerFg
+                )
+            }
+            list.forEach { item ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(tagColor)
+                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            item.category,
+                            color = Color.White,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(Modifier.width(10.dp))
+                    Text(
+                        item.desc,
+                        fontSize = 12.sp,
+                        color = TextPrimary,
+                        modifier = Modifier.weight(1f)
                     )
                 }
+                HorizontalDivider(color = BorderLight.copy(alpha = 0.5f))
+            }
+        }
+
+        BehaviorGroup(
+            title = "高危行为", count = high.size,
+            headerBg = Color(0xFFFDECEC), headerFg = ThreatRed, tagColor = ThreatRed,
+            list = high
+        )
+        BehaviorGroup(
+            title = "可疑行为", count = mid.size,
+            headerBg = Color(0xFFFFF4E5), headerFg = Color(0xFFE8853D), tagColor = Color(0xFFE8853D),
+            list = mid
+        )
+        BehaviorGroup(
+            title = "通用行为", count = low.size,
+            headerBg = Color(0xFFFFFBE5), headerFg = Color(0xFFB8860B), tagColor = Color(0xFFD4A017),
+            list = low
+        )
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* 情报 IOC 表格（微步样式：IOC / 类型 / 判定 / 情报内容 / 来源）          */
+/* ------------------------------------------------------------------ */
+
+@Composable
+private fun IocCard(report: AggregatedReport) {
+    val context = LocalContext.current
+    val verdictLabel: String
+    val verdictColor: Color
+    when (report.overallVerdict) {
+        Verdict.MALICIOUS -> {
+            verdictLabel = "恶意"; verdictColor = ThreatRed
+        }
+        Verdict.SUSPICIOUS -> {
+            verdictLabel = "可疑"; verdictColor = ThreatAmber
+        }
+        else -> {
+            verdictLabel = "未知"; verdictColor = TextSecondary
+        }
+    }
+
+    // 构造 IOC 行：外联指标 + 样本哈希本身
+    data class IocRow(val type: String, val value: String)
+    val rows = mutableListOf<IocRow>()
+    report.networkIndicators.take(16).forEach { ioc ->
+        val type = when {
+            ioc.matches(Regex("^[0-9a-fA-F]{64}$")) -> "Hash"
+            ioc.matches(Regex("^[0-9a-fA-F]{32}$")) -> "Hash"
+            ioc.matches(Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")) -> "IP"
+            ioc.contains("://") -> "URL"
+            else -> "Domain"
+        }
+        rows.add(IocRow(type, ioc))
+    }
+    report.sha256?.let { rows.add(IocRow("Hash", it)) }
+
+    if (rows.isEmpty()) return
+    val intellContent = report.threatName ?: report.typeLabel ?: "—"
+
+    GlassCard {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(ThreatRed.copy(alpha = 0.10f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Outlined.Language,
+                    contentDescription = null,
+                    tint = ThreatRed,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "情报 IOC",
+                fontWeight = FontWeight.Bold,
+                fontSize = 15.sp,
+                color = TextPrimary
+            )
+            Spacer(Modifier.weight(1f))
+            Text("${rows.size} 条指标", fontSize = 11.sp, color = TextSecondary)
+        }
+
+        Spacer(Modifier.height(10.dp))
+        // 表头
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFFF2F4F8), RoundedCornerShape(6.dp))
+                .padding(horizontal = 8.dp, vertical = 7.dp)
+        ) {
+            Text("情报IOC", fontSize = 11.sp, color = TextSecondary, modifier = Modifier.weight(0.34f))
+            Text("IOC类型", fontSize = 11.sp, color = TextSecondary, modifier = Modifier.weight(0.16f))
+            Text("判定", fontSize = 11.sp, color = TextSecondary, modifier = Modifier.weight(0.12f))
+            Text("情报内容", fontSize = 11.sp, color = TextSecondary, modifier = Modifier.weight(0.22f))
+            Text("来源", fontSize = 11.sp, color = TextSecondary, modifier = Modifier.weight(0.16f))
+        }
+        // 数据行
+        rows.forEachIndexed { index, row ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { copyToClipboard(context, "IOC", row.value) }
+                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    row.value,
+                    fontSize = 10.5.sp,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                    color = TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(0.34f)
+                )
+                Text(
+                    row.type,
+                    fontSize = 11.sp,
+                    color = TextPrimary,
+                    modifier = Modifier.weight(0.16f)
+                )
+                Text(
+                    verdictLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = verdictColor,
+                    modifier = Modifier.weight(0.12f)
+                )
+                Text(
+                    intellContent,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = verdictColor,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(0.22f)
+                )
+                Text(
+                    "多源沙箱",
+                    fontSize = 10.5.sp,
+                    color = TextSecondary,
+                    modifier = Modifier.weight(0.16f)
+                )
+            }
+            if (index < rows.lastIndex) {
+                HorizontalDivider(color = BorderLight.copy(alpha = 0.6f))
             }
         }
     }
@@ -649,7 +991,8 @@ private fun UploadAnalysisCard(
             }
         }
     }
-    val tooLarge = (report.input.localFileSize ?: 0L) > 32L * 1024 * 1024
+    val fileSize = report.input.localFileSize ?: 0L
+    val tooLarge = fileSize > Platforms.MAX_GLOBAL_UPLOAD_BYTES
 
     Column(
         modifier = Modifier
@@ -709,7 +1052,7 @@ private fun UploadAnalysisCard(
                 } else if (tooLarge) {
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        "文件超过 32MB，超出可上传上限。",
+                        "文件超过 100MB 应用上传上限，暂不支持上传。",
                         fontSize = 11.sp,
                         color = ThreatRed
                     )
@@ -717,11 +1060,14 @@ private fun UploadAnalysisCard(
                     Spacer(Modifier.height(10.dp))
                     candidates.forEach { pid ->
                         val meta = Platforms.meta(pid)
+                        val overPlatformLimit = fileSize > meta.maxUploadBytes
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(10.dp))
-                                .background(Color.White)
+                                .background(
+                                    if (overPlatformLimit) Color(0xFFF6F7FA) else Color.White
+                                )
                                 .border(0.75.dp, BorderLight, RoundedCornerShape(10.dp))
                                 .padding(horizontal = 10.dp, vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -730,7 +1076,7 @@ private fun UploadAnalysisCard(
                                 modifier = Modifier
                                     .size(22.dp)
                                     .clip(CircleShape)
-                                    .background(Color(meta.colorHex)),
+                                    .background(Color(meta.colorHex).copy(alpha = if (overPlatformLimit) 0.5f else 1f)),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
@@ -741,21 +1087,30 @@ private fun UploadAnalysisCard(
                                 )
                             }
                             Spacer(Modifier.width(8.dp))
-                            Text(
-                                meta.displayName,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = TextPrimary,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    meta.displayName,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (overPlatformLimit) TextSecondary else TextPrimary
+                                )
+                                Text(
+                                    if (overPlatformLimit) "超出该平台上限" else "上传上限 ${meta.maxUploadBytes / 1024 / 1024}MB",
+                                    fontSize = 10.sp,
+                                    color = if (overPlatformLimit) ThreatRed else TextSecondary
+                                )
+                            }
                             Checkbox(
-                                checked = selected[pid] ?: false,
+                                checked = selected[pid] == true && !overPlatformLimit,
+                                enabled = !overPlatformLimit,
                                 onCheckedChange = { selected[pid] = it }
                             )
                         }
                         Spacer(Modifier.height(6.dp))
                     }
-                    val selectedIds = candidates.filter { selected[it] == true }.toSet()
+                    val selectedIds = candidates.filter {
+                        selected[it] == true && fileSize <= Platforms.meta(it).maxUploadBytes
+                    }.toSet()
                     Button(
                         onClick = { onUpload(selectedIds) },
                         enabled = selectedIds.isNotEmpty() && !busy,
@@ -900,8 +1255,6 @@ private fun UploadAnalysisCard(
 
 /* ------------------------------------------------------------------ */
 /* 文件选择 Contract：ACTION_OPEN_DOCUMENT + persistable 权限            */
-/* 默认 OpenDocument 不带 persistable flag，takePersistableUriPermission */
-/* 会失败；自定义后选过的文件在「上传样本」阶段仍可读取                   */
 /* ------------------------------------------------------------------ */
 
 private class OpenDocumentPersistable : ActivityResultContract<Array<String>, Uri?>() {
