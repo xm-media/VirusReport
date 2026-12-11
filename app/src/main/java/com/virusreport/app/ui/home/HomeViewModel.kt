@@ -146,7 +146,7 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch {
             _uploadState.value = UploadState.Uploading(targets.size, 0)
-            // 读取文件（受上限约束）
+            // 读取文件（受全局硬上限约束，各平台单独上限由 QueryEngine 判断）
             val bytes = withContext(Dispatchers.IO) {
                 runCatching {
                     getApplication<Application>().contentResolver
@@ -158,7 +158,8 @@ class HomeViewModel(app: Application) : AndroidViewModel(app) {
                 return@launch
             }
             if (bytes.size > QueryEngine.MAX_UPLOAD_BYTES) {
-                _uploadState.value = UploadState.Failed("文件 ${(bytes.size / 1024.0 / 1024.0).let { String.format("%.1f", it) }}MB 超出可上传上限（32MB）")
+                val sizeMb = String.format(java.util.Locale.ROOT, "%.1f", bytes.size / 1024.0 / 1024.0)
+                _uploadState.value = UploadState.Failed("文件 ${sizeMb}MB 超出可上传上限（100MB）")
                 return@launch
             }
             val results = ConcurrentHashMap<PlatformId, UploadResult>()
