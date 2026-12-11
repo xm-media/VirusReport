@@ -6,9 +6,12 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -33,6 +36,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -44,6 +49,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.virusreport.app.data.PlatformId
@@ -68,6 +74,69 @@ import com.virusreport.app.ui.theme.ThreatRedBg
 import com.virusreport.app.ui.theme.TrackColor
 import com.virusreport.app.util.copyToClipboard
 import com.virusreport.app.util.openInCustomTab
+
+/* ------------------------------------------------------------------ */
+/* 液态玻璃卡片（Liquid Glass）：半透明渐变 + 高光描边 + 柔和阴影          */
+/* ------------------------------------------------------------------ */
+
+@Composable
+fun GlassCard(
+    modifier: Modifier = Modifier,
+    corner: Dp = 20.dp,
+    elevation: Dp = 4.dp,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    val shape = RoundedCornerShape(corner)
+    Column(
+        modifier = modifier
+            .shadow(
+                elevation = elevation,
+                shape = shape,
+                ambientColor = Color(0x145865F2),
+                spotColor = Color(0x225865F2)
+            )
+            .clip(shape)
+            .background(
+                Brush.linearGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.92f),
+                        Color.White.copy(alpha = 0.72f),
+                        Color.White.copy(alpha = 0.86f)
+                    )
+                )
+            )
+            .border(
+                width = 1.dp,
+                brush = Brush.verticalGradient(
+                    colors = listOf(
+                        Color.White.copy(alpha = 0.95f),
+                        Color.White.copy(alpha = 0.35f)
+                    )
+                ),
+                shape = shape
+            )
+            .padding(16.dp),
+        content = content
+    )
+}
+
+/** 按压缩放动效（液态触感）：按压时轻微缩小 */
+@Composable
+fun Modifier.pressableScale(
+    pressedScale: Float = 0.97f
+): Modifier {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) pressedScale else 1f,
+        animationSpec = tween(120),
+        label = "pressScale"
+    )
+    return this.scale(scale).clickable(
+        interactionSource = interaction,
+        indication = null
+    ) { }
+}
 
 /* ------------------------------------------------------------------ */
 /* 判定 → 颜色 / 文案映射                                                */
@@ -280,7 +349,7 @@ fun PlatformChip(result: PlatformResult) {
                 text = note,
                 fontSize = 10.5.sp,
                 color = TextSecondary,
-                maxLines = 1,
+                maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
         } else if (result.status == QueryStatus.ERROR) {
@@ -288,9 +357,8 @@ fun PlatformChip(result: PlatformResult) {
             Text(
                 text = note ?: result.detail ?: "查询失败",
                 fontSize = 10.5.sp,
-                color = ThreatRed,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                lineHeight = 14.sp,
+                color = ThreatRed
             )
         }
     }
@@ -343,34 +411,30 @@ fun DetectionRowItem(row: com.virusreport.app.data.DetectionRow) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 7.dp),
         verticalAlignment = Alignment.Top
     ) {
         Text(
             text = row.engine,
-            fontSize = 12.sp,
+            fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
             color = TextPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(0.30f)
+            modifier = Modifier.weight(0.34f)
         )
         Text(
             text = s.label,
             fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
             color = s.fg,
-            modifier = Modifier.weight(0.22f)
+            modifier = Modifier.weight(0.16f)
         )
         Text(
             text = row.result ?: "—",
             fontSize = 11.sp,
             fontFamily = FontFamily.Monospace,
             color = if (row.result.isNullOrBlank()) TextSecondary else TextPrimary.copy(alpha = 0.9f),
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            lineHeight = 14.sp,
-            modifier = Modifier.weight(0.48f)
+            lineHeight = 15.sp,
+            modifier = Modifier.weight(0.50f)
         )
     }
 }
