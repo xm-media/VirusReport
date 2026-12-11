@@ -1,8 +1,7 @@
 package com.virusreport.app.data
 
-import com.virusreport.app.data.platforms.AnyRunApi
+import com.virusreport.app.data.platforms.BrewTotalApi
 import com.virusreport.app.data.platforms.HybridAnalysisApi
-import com.virusreport.app.data.platforms.JoeSandboxApi
 import com.virusreport.app.data.platforms.MalwareBazaarApi
 import com.virusreport.app.data.platforms.Sandbox360Api
 import com.virusreport.app.data.platforms.ThreatBookApi
@@ -13,15 +12,15 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 
 /**
- * 查询引擎：并行调用 7 个平台 API，聚合为一份报告
+ * 查询引擎：并行调用 6 个平台 API，聚合为一份报告
  */
 object QueryEngine {
 
     private const val PLATFORM_TIMEOUT_MS = 75_000L
     private const val UPLOAD_TIMEOUT_MS = 180_000L
 
-    /** 可上传的最大文件体积（VirusTotal 免费版 32MB 限制，统一按此上限） */
-    const val MAX_UPLOAD_BYTES: Int = 32 * 1024 * 1024
+    /** 应用统一硬上限（防 OOM，取各平台最大值） */
+    val MAX_UPLOAD_BYTES: Long = Platforms.MAX_GLOBAL_UPLOAD_BYTES
 
     /**
      * 查询单个平台（含超时与异常兜底），供 ViewModel 逐平台刷新。
@@ -54,10 +53,9 @@ object QueryEngine {
                     PlatformId.VIRUSTOTAL -> VirusTotalApi.query(key, hashes)
                     PlatformId.MALWAREBAZAAR -> MalwareBazaarApi.query(key, hashes)
                     PlatformId.HYBRIDANALYSIS -> HybridAnalysisApi.query(key, hashes)
-                    PlatformId.JOESANDBOX -> JoeSandboxApi.query(key, hashes)
-                    PlatformId.ANYRUN -> AnyRunApi.query(key, hashes)
                     PlatformId.THREATBOOK -> ThreatBookApi.query(key, hashes)
                     PlatformId.SANDBOX360 -> Sandbox360Api.query(key, hashes)
+                    PlatformId.BREWTOTAL -> BrewTotalApi.query(key, hashes)
                 }
             }
         } catch (e: TimeoutCancellationException) {
@@ -75,16 +73,16 @@ object QueryEngine {
                 PlatformId.VIRUSTOTAL -> VirusTotalApi.validate(key)
                 PlatformId.MALWAREBAZAAR -> MalwareBazaarApi.validate(key)
                 PlatformId.HYBRIDANALYSIS -> HybridAnalysisApi.validate(key)
-                PlatformId.JOESANDBOX -> JoeSandboxApi.validate(key)
-                PlatformId.ANYRUN -> AnyRunApi.validate(key)
                 PlatformId.THREATBOOK -> ThreatBookApi.validate(key)
                 PlatformId.SANDBOX360 -> Sandbox360Api.validate(key)
+                PlatformId.BREWTOTAL -> BrewTotalApi.validate(key)
             }
         }
 
     /**
      * 上传样本至指定平台（并行调用方自行调度）
      * @param key 平台 API Key（调用前已确认非空）
+     * 按各平台实际上限判断：超出该平台上限直接返回失败结果（不影响其他平台）
      */
     suspend fun uploadSample(
         id: PlatformId,
@@ -96,16 +94,23 @@ object QueryEngine {
         if (key.isNullOrBlank()) {
             return UploadResult(id, UploadStatus.FAILED, "未配置 API Key")
         }
+        val limit = Platforms.meta(id).maxUploadBytes
+        if (fileBytes.size > limit) {
+            val sizeMb = String.format(java.util.Locale.ROOT, "%.1f", fileBytes.size / 1024.0 / 1024.0)
+            return UploadResult(
+                id, UploadStatus.FAILED,
+                "文件 ${sizeMb}MB 超出该平台上限 ${limit / 1024 / 1024}MB"
+            )
+        }
         return try {
             withTimeout(UPLOAD_TIMEOUT_MS) {
                 when (id) {
                     PlatformId.VIRUSTOTAL -> VirusTotalApi.upload(key, fileName, fileBytes, hashes)
                     PlatformId.MALWAREBAZAAR -> MalwareBazaarApi.upload(key, fileName, fileBytes, hashes)
                     PlatformId.HYBRIDANALYSIS -> HybridAnalysisApi.upload(key, fileName, fileBytes, hashes)
-                    PlatformId.JOESANDBOX -> JoeSandboxApi.upload(key, fileName, fileBytes, hashes)
-                    PlatformId.ANYRUN -> AnyRunApi.upload(key, fileName, fileBytes, hashes)
                     PlatformId.THREATBOOK -> ThreatBookApi.upload(key, fileName, fileBytes, hashes)
                     PlatformId.SANDBOX360 -> Sandbox360Api.upload(key, fileName, fileBytes, hashes)
+                    PlatformId.BREWTOTAL -> BrewTotalApi.upload(key, fileName, fileBytes, hashes)
                 }
             }
         } catch (e: TimeoutCancellationException) {
@@ -147,7 +152,7 @@ object QueryEngine {
             ringLabel = if (ringTotal == 0) "暂无数据" else "多平台投票"
         }
 
-        // ---- 威胁名称（优先级：微步 > VT > MB > HA > Joe > ANYRUN > 360）----
+        // ---- 威胁名称（优先级：微步 > VT > MB > HA > 360 > BrewTotal）----
         fun pick(vararg rs: PlatformResult?): String? {
             for (r in rs) {
                 val n = r?.threatName
@@ -161,9 +166,8 @@ object QueryEngine {
             results[PlatformId.VIRUSTOTAL],
             results[PlatformId.MALWAREBAZAAR],
             results[PlatformId.HYBRIDANALYSIS],
-            results[PlatformId.JOESANDBOX],
-            results[PlatformId.ANYRUN],
-            results[PlatformId.SANDBOX360]
+            results[PlatformId.SANDBOX360],
+            results[PlatformId.BREWTOTAL]
         )
 
         // ---- 文件元信息 ----
@@ -173,9 +177,8 @@ object QueryEngine {
                 results[PlatformId.THREATBOOK],
                 results[PlatformId.MALWAREBAZAAR],
                 results[PlatformId.HYBRIDANALYSIS],
-                results[PlatformId.JOESANDBOX],
-                results[PlatformId.ANYRUN],
-                results[PlatformId.SANDBOX360]
+                results[PlatformId.SANDBOX360],
+                results[PlatformId.BREWTOTAL]
             ).firstNotNullOfOrNull { it?.fileName?.takeIf { n -> n.isNotBlank() && n != "null" } }
 
         val fileType = listOf(
@@ -208,14 +211,16 @@ object QueryEngine {
 
         // ---- 合并检测明细 ----
         val rows = buildList {
-            // 沙箱/情报平台各自一条
+            // 沙箱/情报平台各一条
             results[PlatformId.MALWAREBAZAAR]?.takeIf { it.hasData }?.rows?.forEach { add(it) }
             results[PlatformId.HYBRIDANALYSIS]?.takeIf { it.hasData }?.rows?.forEach { add(it) }
-            results[PlatformId.JOESANDBOX]?.takeIf { it.hasData }?.rows?.forEach { add(it) }
-            results[PlatformId.ANYRUN]?.takeIf { it.hasData }?.rows?.forEach { add(it) }
             results[PlatformId.SANDBOX360]?.takeIf { it.hasData }?.rows?.forEach { add(it) }
             results[PlatformId.THREATBOOK]?.takeIf { it.hasData }?.rows?.forEach {
                 add(it.copy(engine = "微步 · ${it.engine}"))
+            }
+            // BrewTotal 多引擎明细（此前聚合遗漏导致不显示）
+            results[PlatformId.BREWTOTAL]?.takeIf { it.hasData }?.rows?.forEach {
+                add(it.copy(engine = "BrewTotal · ${it.engine}"))
             }
             // VT 全量引擎
             results[PlatformId.VIRUSTOTAL]?.takeIf { it.hasData }?.rows?.forEach { add(it) }
@@ -225,6 +230,14 @@ object QueryEngine {
                 { it.engine.lowercase() }
             )
         )
+
+        // ---- 行为 / 外联 / 签名 / 类型聚合 ----
+        val behaviorTags = successful.flatMap { it.behaviorTags }.distinct().take(24)
+        val networkIndicators = successful.flatMap { it.networkIndicators }
+            .mapNotNull { it.takeIf { s -> s.isNotBlank() && s != "null" } }
+            .distinct().take(24)
+        val signatureInfo = successful.firstNotNullOfOrNull { it.signatureInfo }
+        val typeLabel = successful.firstNotNullOfOrNull { it.typeLabel }
 
         return AggregatedReport(
             input = input,
@@ -245,6 +258,10 @@ object QueryEngine {
             undetectedCount = undetectedCount,
             harmlessCount = harmlessCount,
             rows = rows,
+            behaviorTags = behaviorTags,
+            networkIndicators = networkIndicators,
+            signatureInfo = signatureInfo,
+            typeLabel = typeLabel,
             platformResults = results
         )
     }
