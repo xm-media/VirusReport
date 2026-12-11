@@ -47,6 +47,7 @@ object VirusTotalApi {
     /**
      * 免 Key 查询（Beta）：走 VirusTotal 网页端公开 UI 接口，无需 API Key。
      * 接口: GET https://www.virustotal.com/ui/files/{hash}
+     * 需模拟网页端请求头（x-tool: vt-ui-main + 浏览器 UA + Referer），否则被 401/403 拒绝。
      * 响应结构与官方 API v3 一致（data.attributes.*），解析逻辑复用。
      * 注意：非官方承诺接口，可能限速或变动，仅供 Beta 体验。
      */
@@ -54,7 +55,10 @@ object VirusTotalApi {
         val hash = hashes.primary() ?: return errorResult("缺少哈希")
         val resp: HttpResp = Http.get(
             "https://www.virustotal.com/ui/files/$hash",
-            "x-tool" to "VirusReport",
+            "x-tool" to "vt-ui-main",
+            "User-Agent" to "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
+            "Referer" to "https://www.virustotal.com/gui/home",
+            "Accept" to "application/json",
             "Accept-Language" to "zh-CN,zh;q=0.9,en;q=0.8"
         )
         if (resp.code != 200) {
@@ -131,6 +135,21 @@ object VirusTotalApi {
         val firstSeen = attrs.longOrNull("first_seen_date")
             ?: attrs.longOrNull("first_submission_date")
 
+        // 行为标签 / 签名信息 / 恶意类型（popular_threat_category）
+        val tags: List<String> = attrs.optArrOrNull("tags")?.let { arr ->
+            (0 until arr.length()).mapNotNull { arr.optString(it).takeIf { it.isNotBlank() } }
+        }.orEmpty()
+        val signatureInfo = attrs.optObjOrNull("signature_info")?.let { sig ->
+            when (sig.strOrNull("verified")?.lowercase()) {
+                "signed", "true" -> "已签名" + (sig.strOrNull("product")?.let { " · $it" } ?: "")
+                "unsigned", "false" -> "未签名"
+                else -> null
+            }
+        }
+        val typeLabel = attrs.optObjOrNull("popular_threat_classification")
+            ?.optArrOrNull("popular_threat_category")
+            ?.let { arr -> if (arr.length() > 0) arr.optJSONObject(0)?.strOrNull("value") else null }
+
         val sha256 = attrs.strOrNull("sha256") ?: input.sha256
         return PlatformResult(
             platform = PlatformId.VIRUSTOTAL,
@@ -148,6 +167,9 @@ object VirusTotalApi {
             suspiciousCount = suspicious,
             totalCount = if (total > 0) total else null,
             rows = rows,
+            behaviorTags = tags,
+            signatureInfo = signatureInfo,
+            typeLabel = typeLabel,
             note = if (total > 0) "$malicious / $total 引擎检出" else null,
             reportUrl = sha256?.let { "https://www.virustotal.com/gui/file/$it" }
         )

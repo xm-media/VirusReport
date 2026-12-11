@@ -26,7 +26,7 @@ import org.json.JSONObject
  * 查询: GET https://ata.360.net/api/v2/task/search?query={hash}
  * 认证: Header  Authorization: Token {api_key}
  * 评分: 0 - 4.9 无风险 / 5.0 - 7.4 可疑 / 7.5 - 10 恶意
- * 增强: 命中任务后调用 /api/v2/task/report/overview/{task_id} 提取检出名（失败可忽略）
+ * 增强: 命中任务后调用 /api/v2/task/report/overview/{task_id} 提取检出名 / 签名 / 外联 IOC（失败可忽略）
  */
 object Sandbox360Api {
 
@@ -80,8 +80,9 @@ object Sandbox360Api {
         val tags = parseTags(task.opt("tag"))
         val taskId = task.longOrNull("id")?.toString() ?: task.strOrNull("id")
 
-        // best-effort 获取检出名
-        val vname = taskId?.let { fetchVname(it, apiKey) }
+        // best-effort 获取报告概览：检出名 / 签名信息 / 外联 IOC / 行为标签
+        val overview = taskId?.let { fetchOverviewInfo(it, apiKey) }
+        val vname = overview?.vname
 
         val resultText = buildString {
             append("沙箱评分 ${fmtScore(score)}/10")
@@ -104,9 +105,90 @@ object Sandbox360Api {
             suspiciousCount = if (verdict == Verdict.SUSPICIOUS) 1 else 0,
             totalCount = 1,
             rows = listOf(DetectionRow("360沙箱云", rowCategory, resultText)),
+            behaviorTags = (overview?.behaviorTags ?: emptyList()) + tags,
+            networkIndicators = overview?.networkIocs ?: emptyList(),
+            signatureInfo = overview?.signatureInfo,
             note = "评分 ${fmtScore(score)}/10",
             reportUrl = taskId?.let { "https://ata.360.net/report/index/$it" }
         )
+    }
+
+    /** 报告概览 best-effort：检出名 / 签名 / 外联 IOC / 行为标签 */
+    private data class OverviewInfo(
+        val vname: String?,
+        val signatureInfo: String?,
+        val networkIocs: List<String>,
+        val behaviorTags: List<String>
+    )
+
+    private suspend fun fetchOverviewInfo(taskId: String, apiKey: String): OverviewInfo? {
+        return runCatching {
+            val resp: HttpResp = Http.get(
+                "$BASE/task/report/overview/$taskId",
+                "Authorization" to "Token $apiKey"
+            )
+            if (resp.code != 200) return null
+            val data = resp.jsonObject?.optObjOrNull("data") ?: return null
+
+            // 检出名
+            var vname: String? = null
+            val candidates = listOf("zserver", "aiengine", "qvm", "detection")
+            for (c in candidates) {
+                val node = data.optObjOrNull(c) ?: continue
+                val v = node.strOrNull("vname") ?: node.strOrNull("conclusion")
+                    ?: node.strOrNull("name") ?: continue
+                if (v.isNotBlank() && v != "null") {
+                    vname = v
+                    break
+                }
+            }
+            if (vname == null) {
+                val vnameArr = data.optArrOrNull("vname")
+                if (vnameArr != null && vnameArr.length() > 0) vname = vnameArr.optString(0)
+            }
+
+            // 签名信息（多个候选字段）
+            val sigInfo = data.strOrNull("signature")
+                ?: data.strOrNull("sign")
+                ?: data.optObjOrNull("signature")?.let { sig ->
+                    listOfNotNull(
+                        sig.strOrNull("result")?.takeIf { it != "null" },
+                        sig.strOrNull("signer")?.takeIf { it != "null" },
+                        sig.strOrNull("conclusion")?.takeIf { it != "null" }
+                    ).joinToString(" · ").ifBlank { null }
+                }
+
+            // 外联 IOC：network 下的 dns/urls/domains（宽松解析）
+            val iocs = mutableSetOf<String>()
+            data.optObjOrNull("network")?.let { net ->
+                listOf("dns", "domains", "urls", "hosts", "ip").forEach { k ->
+                    net.optArrOrNull(k)?.let { a ->
+                        (0 until a.length()).forEach { i ->
+                            val v = a.opt(i)
+                            val s = when (v) {
+                                is org.json.JSONObject -> v.strOrNull("domain") ?: v.strOrNull("url") ?: v.strOrNull("ip")
+                                else -> v?.toString()
+                            }
+                            if (!s.isNullOrBlank() && s != "null") iocs.add(s)
+                        }
+                    }
+                }
+            }
+            data.optArrOrNull("dns")?.let { a ->
+                (0 until a.length()).forEach { i ->
+                    a.opt(i)?.toString()?.takeIf { it.isNotBlank() && it != "null" }?.let { iocs.add(it) }
+                }
+            }
+
+            // 行为标签
+            val behTags = mutableSetOf<String>()
+            data.optArrOrNull("tags")?.let { a ->
+                (0 until a.length()).mapNotNullTo(behTags) { a.optString(it).takeIf { it.isNotBlank() && it != "null" } }
+            }
+            parseTags(data.opt("tag")).let { behTags.addAll(it) }
+
+            OverviewInfo(vname, sigInfo, iocs.toList(), behTags.toList())
+        }.getOrNull()
     }
 
     private fun fmtScore(score: Double): String =
@@ -120,29 +202,6 @@ object Sandbox360Api {
             is JSONArray -> (0 until tagObj.length()).mapNotNull { tagObj.optString(it).takeIf { it.isNotBlank() } }
             else -> emptyList()
         }
-    }
-
-    /** 报告概览 best-effort：提取 360 检出名 */
-    private suspend fun fetchVname(taskId: String, apiKey: String): String? {
-        return runCatching {
-            val resp: HttpResp = Http.get(
-                "$BASE/task/report/overview/$taskId",
-                "Authorization" to "Token $apiKey"
-            )
-            if (resp.code != 200) return null
-            val data = resp.jsonObject?.optObjOrNull("data") ?: return null
-            val candidates = listOf("zserver", "aiengine", "qvm", "detection")
-            for (c in candidates) {
-                val node = data.optObjOrNull(c) ?: continue
-                val v = node.strOrNull("vname") ?: node.strOrNull("conclusion")
-                    ?: node.strOrNull("name") ?: continue
-                if (v.isNotBlank() && v != "null") return v
-            }
-            // vname 可能是数组
-            val vnameArr = data.optArrOrNull("vname")
-            if (vnameArr != null && vnameArr.length() > 0) return vnameArr.optString(0)
-            null
-        }.getOrNull()
     }
 
     /** Key 校验：EICAR 查询 */
